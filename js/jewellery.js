@@ -232,14 +232,27 @@ export function createPiece(kind, style, metal = 'yellow') {
   meshes.forEach((m) => group.add(m));
   const all = Object.values(mat);
 
+  // Base colours, and an optional tint from the room's light (see fit.js).
+  const base = { metal: new THREE.Color(METALS[metal].color), stone: mat.stone.color.clone() };
+  let tint = [1, 1, 1];
+  const paint = () => {
+    mat.metal.color.copy(base.metal).multiply(new THREE.Color(...tint));
+    mat.bead.color.copy(mat.metal.color);
+    mat.stone.color.copy(base.stone).multiply(new THREE.Color(...tint));
+  };
+
   return {
     group,
     width,
     kind,
     style,
     setMetal(key) {
-      mat.metal.color.set(METALS[key].color);
-      mat.bead.color.set(METALS[key].color);
+      base.metal.set(METALS[key].color);
+      paint();
+    },
+    setTint(rgb) {
+      tint = rgb;
+      paint();
     },
     setOpacity(a) {
       all.forEach((m) => { m.opacity = a; });

@@ -4,10 +4,15 @@
 // nothing is stored, and the stream is stopped when you leave or hide the tab.
 
 import { METALS, STYLES } from './jewellery.js';
-import { loadTracker, detect, delegateUsed } from './tracker.js';
+import { loadTracker, detect, delegateUsed, detectMs } from './tracker.js';
 
 const $ = (sel) => document.querySelector(sel);
-const DEBUG = new URLSearchParams(location.search).has('debug');
+const PARAMS = new URLSearchParams(location.search);
+const DEBUG = PARAMS.has('debug');
+// `?classic` in the link = the previous engine (no synced video, auto-fit, 3D tilt or light matching).
+const CLASSIC = PARAMS.has('classic');
+// Frame-accurate loop: runs exactly once per new camera frame (Safari 15.4+, Chrome).
+const HAS_RVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
 
 // ---------------------------------------------------------------------------
 // App state
@@ -233,22 +238,26 @@ async function startTryOn() {
   lastHandSeen = 0;
   if (!running) {
     running = true;
-    requestAnimationFrame(loop);
+    startLoop();
   }
 }
 
 function stopTryOn() {
   running = false;
+  stopLoop();
   stopCamera();
   releaseWakeLock();
-  if (overlay) overlay.hideAll();
+  if (overlay) overlay.clear();
   $('#hint').hidden = true;
+  clearDebug();
 }
 
 async function ensureOverlay() {
   if (overlay) return overlay;
-  const { Overlay, TUNING } = await import('./overlay.js');
+  const { Overlay, TUNING, useClassic } = await import('./overlay.js');
+  if (CLASSIC) useClassic();
   overlay = new Overlay($('#overlay'));
+  overlay.attachVideo(video);
   await overlay.init();
   overlay.setSelection({ piece: state.piece, fingers: state.fingers, styles: state.styles, metal: state.metal });
   if (DEBUG) window.perlee = { overlay, TUNING };
@@ -256,32 +265,115 @@ async function ensureOverlay() {
 }
 
 // --- Per-frame loop ---------------------------------------------------------
-let fpsFrames = 0, fpsStart = 0;
+let fpsFrames = 0, fpsStart = 0, framesSeen = 0;
+let rvfcId = null;
+let syncAllowed = true;
 
+function startLoop() {
+  framesSeen = 0;
+  if (HAS_RVFC && !CLASSIC) {
+    const onFrame = (now) => {
+      if (!running) return;
+      rvfcId = video.requestVideoFrameCallback(onFrame);
+      processFrame(performance.now());
+    };
+    rvfcId = video.requestVideoFrameCallback(onFrame);
+  } else {
+    requestAnimationFrame(loop);
+  }
+}
+
+function stopLoop() {
+  if (rvfcId !== null && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(rvfcId);
+  rvfcId = null;
+}
+
+// Fallback scheduler (classic mode, older browsers): poll for new frames.
 function loop(now) {
   if (!running) return;
   requestAnimationFrame(loop);
-  if (video.readyState < 2 || !trackerReady) return;
-
-  // Only run detection when the camera has delivered a new frame.
-  if (video.currentTime === lastVideoTime) return;
+  if (video.currentTime === lastVideoTime) return; // only when the camera delivered a new frame
   lastVideoTime = video.currentTime;
+  processFrame(now);
+}
+
+function processFrame(now) {
+  if (video.readyState < 2 || !trackerReady || !overlay) return;
 
   const hand = detect(video, now);
+  framesSeen++;
+
+  // Synced mode draws the camera picture in the 3D canvas, so it is only as smooth as
+  // the tracking. On a slow phone (detection > 45 ms), keep the live <video> instead.
+  if (framesSeen === 30 && detectMs > 45) syncAllowed = false;
+  const wantSync = syncAllowed && !CLASSIC;
+  if (overlay.sync !== wantSync) overlay.setSync(wantSync);
+
   overlay.update(hand, video, state.mirror, now);
   overlay.render();
-  updateHint(hand, now);
+  updateHint(hand ? hand.landmarks : null, now);
 
   if (DEBUG) {
+    drawDebug();
     fpsFrames++;
     if (now - fpsStart > 1000) {
       const el = $('#fps');
       el.hidden = false;
-      el.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsStart))} fps · ${delegateUsed}\n${video.videoWidth}×${video.videoHeight}`;
+      const fits = [...state.fingers].map((f) => {
+        const g = overlay.fitter.get(f);
+        return `${f} ×${g.ratio.toFixed(2)} ${g.offset >= 0 ? '+' : ''}${g.offset.toFixed(2)} (${g.samples})`;
+      });
+      el.textContent = [
+        `${Math.round((fpsFrames * 1000) / (now - fpsStart))} fps · ${delegateUsed} · ${detectMs.toFixed(0)} ms`,
+        `${video.videoWidth}×${video.videoHeight} · ${CLASSIC ? 'classic' : overlay.sync ? 'synced' : 'live video'}`,
+        `light ×${overlay.fitter.light.intensity.toFixed(2)}`,
+        ...fits,
+      ].join('\n');
       fpsFrames = 0;
       fpsStart = now;
     }
   }
+}
+
+// ?debug: draws the auto-fit scan lines (white), measured edges (green = accepted,
+// amber = rejected) and the model's own estimate (red ticks).
+let debugCtx = null;
+function drawDebug() {
+  if (!debugCtx) {
+    const c = document.createElement('canvas');
+    c.id = 'debug-canvas';
+    Object.assign(c.style, { position: 'absolute', inset: '0', width: '100%', height: '100%', pointerEvents: 'none', zIndex: 2 });
+    $('#tryon').appendChild(c);
+    debugCtx = c.getContext('2d');
+  }
+  const c = debugCtx.canvas;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (c.width !== c.clientWidth * dpr) { c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr; }
+  debugCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  debugCtx.clearRect(0, 0, c.width, c.height);
+  if (!overlay.handVisible) return;
+  for (const d of overlay.fitter.debug) {
+    const at = (s) => overlay.videoToScreen(d.cx + d.nx * s, d.cy + d.ny * s);
+    const line = (s0, s1, colour, width) => {
+      const [x0, y0] = at(s0), [x1, y1] = at(s1);
+      debugCtx.strokeStyle = colour; debugCtx.lineWidth = width;
+      debugCtx.beginPath(); debugCtx.moveTo(x0, y0); debugCtx.lineTo(x1, y1); debugCtx.stroke();
+    };
+    const dot = (s, colour) => {
+      const [x, y] = at(s);
+      debugCtx.fillStyle = colour;
+      debugCtx.beginPath(); debugCtx.arc(x, y, 4, 0, Math.PI * 2); debugCtx.fill();
+    };
+    line(-2.1 * d.w0, 2.1 * d.w0, 'rgba(255,255,255,.7)', 1);
+    line(-d.w0 - 0.15 * d.w0, -d.w0 + 0.15 * d.w0, '#e33', 3);
+    line(d.w0 - 0.15 * d.w0, d.w0 + 0.15 * d.w0, '#e33', 3);
+    const colour = d.accepted ? '#2ecc71' : '#f5a623';
+    if (d.left !== null) dot(-d.left, colour);
+    if (d.right !== null) dot(d.right, colour);
+  }
+}
+function clearDebug() {
+  if (debugCtx) debugCtx.clearRect(0, 0, debugCtx.canvas.width, debugCtx.canvas.height);
 }
 
 // The calm hint appears after a short moment without a hand (no flicker on brief losses).
@@ -305,9 +397,10 @@ function releaseWakeLock() {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && state.screen === 'tryon' && stream) {
     running = false;
+    stopLoop();
     stopCamera();
     releaseWakeLock();
-    overlay?.hideAll();
+    overlay?.clear();
     $('#hint').hidden = true;
     $('#resume').hidden = false;
   }

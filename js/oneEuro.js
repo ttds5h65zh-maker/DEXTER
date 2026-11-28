@@ -25,7 +25,11 @@ export class OneEuroFilter {
     this.t = null;   // last timestamp (seconds)
   }
 
-  filter(value, tSeconds) {
+  /**
+   * @param unit  speeds are measured in value-units ÷ `unit` per second. Passing the
+   *              hand size makes the filter behave the same near or far from the camera.
+   */
+  filter(value, tSeconds, unit = 1) {
     if (this.x === null) {
       this.x = value;
       this.t = tSeconds;
@@ -38,7 +42,7 @@ export class OneEuroFilter {
     const aD = smoothingFactor(dt, this.dCutoff);
     this.dx = aD * rawDx + (1 - aD) * this.dx;
 
-    const cutoff = this.minCutoff + this.beta * Math.abs(this.dx);
+    const cutoff = this.minCutoff + this.beta * Math.abs(this.dx) / unit;
     const a = smoothingFactor(dt, cutoff);
     this.x = a * value + (1 - a) * this.x;
     return this.x;
@@ -55,12 +59,12 @@ export class LandmarkSmoother {
     this.filters.forEach((f) => f.reset());
   }
 
-  /** points: array of {x, y, z} in pixels; returns a new array of smoothed points. */
-  apply(points, tSeconds) {
+  /** points: array of {x, y, z}; returns a new array of smoothed points. */
+  apply(points, tSeconds, unit = 1) {
     return points.map((p, i) => ({
-      x: this.filters[i * 3].filter(p.x, tSeconds),
-      y: this.filters[i * 3 + 1].filter(p.y, tSeconds),
-      z: this.filters[i * 3 + 2].filter(p.z, tSeconds),
+      x: this.filters[i * 3].filter(p.x, tSeconds, unit),
+      y: this.filters[i * 3 + 1].filter(p.y, tSeconds, unit),
+      z: this.filters[i * 3 + 2].filter(p.z, tSeconds, unit),
     }));
   }
 }

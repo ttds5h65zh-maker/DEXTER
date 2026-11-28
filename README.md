@@ -10,6 +10,16 @@ It was built for the Meridian Digital Team's "Perlée en lumière" campaign prop
 - Rendering: Three.js 0.187.0 with an orthographic camera aligned to the cover-fitted video, PBR gold lit by `RoomEnvironment`, and depth-only occluders that hide the back of each band.
 - Privacy: everything runs on the phone. There are no analytics and no cookies, and the page makes no requests to other sites. All libraries, the model and the fonts are hosted in this repo. The camera stops when you leave the try-on or hide the tab.
 
+## Tracking engine
+
+- **Frame-synced video:** the camera frame is drawn in the same WebGL canvas as the jewellery, inside a `requestVideoFrameCallback` loop, so the ring can't lag or slide off the finger. On slow devices (detection > 45 ms) it falls back to the live `<video>`.
+- **Auto-fit** (`js/fit.js`): about 10 times a second, it scans across each ringed finger in a small crop of the frame and finds the finger's edges (the sharpest colour change on each side). The measured width and centre are median-filtered over time and clamped (±20% size, ±25% offset), so the ring hugs the actual finger.
+- **3D tilt:** the tilt towards or away from the camera, and the hand size, use MediaPipe's world landmarks. This corrects foreshortening when the hand turns.
+- **Smoothing:** a One Euro filter with speed measured in hand-widths per second. It is steady when still and quick when moving.
+- **Light matching:** the gold's brightness and colour follow the room's light, measured from the skin.
+- **`?classic`** in the link switches all of this off and restores the previous engine. **`?debug`** shows fps, detection time, the auto-fit ratios and the scan lines.
+- LiDAR: browsers don't expose the iPhone's depth sensor to web pages, so the depth tilt comes from MediaPipe's 3D hand model instead.
+
 ## Run it locally (laptop webcam)
 
 Browsers only allow the camera on `https://` or `http://localhost`, so use a local server (opening the file directly won't work):
@@ -33,8 +43,9 @@ All placement and size factors sit at the top of [`js/overlay.js`](js/overlay.js
 | `RING_FIT` | ring inner radius ÷ finger radius |
 | `STACK_GAP`, `BANGLE_GAP` | space between stacked rings / bangles |
 | `CONTACT_SHADOW` | strength of the soft shadow where a ring meets the finger (0 = off) |
+| `SYNC_VIDEO`, `AUTO_FIT`, `WORLD_TILT`, `LIGHT_MATCH` | the advanced engine features (all off with `?classic`) |
+| `SMOOTH_MIN_CUTOFF`, `SMOOTH_BETA` | steadiness when still vs. responsiveness when moving |
 | `BRACELET_POSITION`, `BRACELET_RADIUS` | where the bangle sits behind the wrist, and its size |
-| `SMOOTH_MIN_CUTOFF`, `SMOOTH_BETA` | One Euro filter: steadiness vs. lag |
 
 With `?debug`, you can also change them live from the browser console, e.g. `perlee.TUNING.RING_POSITION = 0.5`.
 
@@ -47,6 +58,7 @@ js/app.js              screens, camera, controls, frame loop
 js/tracker.js          MediaPipe HandLandmarker (GPU → CPU fallback)
 js/overlay.js          video↔screen mapping, ring/bangle placement, occluders (TUNING constants)
 js/jewellery.js        original bead designs (ring + bangle), metals, studio lighting
+js/fit.js              auto-fit: finger edge measurement + room light estimate
 js/oneEuro.js          One Euro filter
 js/browse.js           "Browse without camera" product-shot turntable
 vendor/                three.js (MIT), MediaPipe tasks-vision + WASM (Apache-2.0)

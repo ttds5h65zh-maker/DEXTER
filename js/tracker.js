@@ -49,16 +49,24 @@ export function loadTracker() {
 }
 
 let lastTimestamp = -1;
+/** Average time one detection takes (ms), used to pick the best display mode. */
+export let detectMs = 0;
 
 /**
  * Runs detection on the current video frame.
- * Returns the 21 normalized landmarks of one hand, or null if no hand is found.
+ * Returns { landmarks, world } for one hand, or null if no hand is found:
+ *  - landmarks: 21 points normalized to the image (x, y in 0..1, z relative depth)
+ *  - world:     the same 21 points in metres, from MediaPipe's 3D hand model
  */
 export function detect(video, nowMs) {
   if (!landmarker) return null;
   // VIDEO mode requires strictly increasing timestamps.
   const ts = Math.max(nowMs, lastTimestamp + 1);
   lastTimestamp = ts;
+  const t0 = performance.now();
   const result = landmarker.detectForVideo(video, ts);
-  return result.landmarks && result.landmarks.length ? result.landmarks[0] : null;
+  const took = performance.now() - t0;
+  detectMs = detectMs ? detectMs * 0.9 + took * 0.1 : took;
+  if (!result.landmarks || !result.landmarks.length) return null;
+  return { landmarks: result.landmarks[0], world: result.worldLandmarks?.[0] || null };
 }

@@ -1,14 +1,23 @@
-// The 3D try-on layer: a transparent Three.js canvas laid exactly over the video.
+// The 3D try-on layer: a Three.js canvas laid exactly over the camera picture.
 //
 // How alignment works: the <video> fills the screen with object-fit: cover, so it
 // is scaled by s = max(W / videoW, H / videoH) and centred (the overflow is cropped).
 // We apply the very same maths to every landmark, then use an orthographic camera
 // whose units are CSS pixels. 1 world unit = 1 screen pixel, so the 3D jewellery
 // lands exactly on the finger in portrait, landscape, and with either camera.
+//
+// Advanced mode (default; `?classic` in the link switches it off):
+//  • SYNC_VIDEO: the camera frame is drawn in this same canvas, in the same frame as
+//    the jewellery, so the ring can never lag behind or slide off the finger.
+//  • AUTO_FIT:   rings are sized and centred from each finger's real edges (fit.js).
+//  • WORLD_TILT: tilt towards/away from the camera and hand size use MediaPipe's
+//    3D hand model, so rings keep the right size and angle as the hand turns.
+//  • LIGHT_MATCH: the gold dims and warms with the room.
 
 import * as THREE from 'three';
 import { createPiece, makeEnvironment, metalAt, stackOffsets } from './jewellery.js';
 import { LandmarkSmoother } from './oneEuro.js';
+import { FingerFitter } from './fit.js';
 
 // ============================================================================
 // TUNABLE CONSTANTS: adjust these to change how the jewellery sits on the hand.
@@ -17,7 +26,7 @@ import { LandmarkSmoother } from './oneEuro.js';
 // ============================================================================
 export const TUNING = {
   RING_POSITION: 0.40,      // centre of the ring stack: 0 = knuckle (MCP), 1 = first joint (PIP)
-  FINGER_WIDTH: {           // finger diameter as a fraction of hand scale
+  FINGER_WIDTH: {           // finger diameter as a fraction of hand scale (before auto-fit)
     index: 0.27,
     middle: 0.275,
     ring: 0.26,
@@ -30,7 +39,7 @@ export const TUNING = {
   OCCLUDE_ALL_FINGERS: true, // hide ring parts that pass behind neighbouring fingers too
   CONTACT_SHADOW: 0.3,      // soft shadow where each ring meets the finger (0 = off)
   SHADOW_SPREAD: 1.9,       // shadow width ÷ ring width
-  Z_SCALE: 1.0,             // how much MediaPipe depth (z) tilts the pieces towards the camera
+  Z_SCALE: 1.0,             // how much MediaPipe depth (z) places pieces towards the camera
   HAND_LENGTH_TO_SCALE: 0.68, // wrist→middle knuckle length × this ≈ knuckle width (used when the hand is edge-on)
 
   BRACELET_POSITION: 0.22,  // how far the first bangle sits behind the wrist landmark, in hand lengths
@@ -41,9 +50,27 @@ export const TUNING = {
   WRIST_HALF_DEPTH: 0.30,
 
   FADE_MS: 380,             // fade-in time when the hand (re)appears
-  SMOOTH_MIN_CUTOFF: 1.6,   // One Euro filter: lower = steadier, more lag
-  SMOOTH_BETA: 0.006,       // One Euro filter: higher = less lag on fast moves
+
+  // ---- Advanced mode (see top of file); `?classic` restores the previous behaviour ----
+  SYNC_VIDEO: true,
+  AUTO_FIT: true,
+  AUTO_FIT_INTERVAL_MS: 100, // measure fingers about 10 times a second
+  WORLD_TILT: true,
+  LIGHT_MATCH: true,
+  // One Euro smoothing. Speeds are measured in hand-widths per second, so the
+  // behaviour is the same near or far: rock-steady when still, quick when moving.
+  SMOOTH_PER_HAND: true,
+  SMOOTH_MIN_CUTOFF: 1.0,   // lower = steadier when the hand is still
+  SMOOTH_BETA: 3.0,         // higher = less lag when the hand moves
 };
+
+/** The previous ("classic") behaviour, for `?classic` in the link. */
+export function useClassic() {
+  Object.assign(TUNING, {
+    SYNC_VIDEO: false, AUTO_FIT: false, WORLD_TILT: false, LIGHT_MATCH: false,
+    SMOOTH_PER_HAND: false, SMOOTH_MIN_CUTOFF: 1.6, SMOOTH_BETA: 0.006,
+  });
+}
 
 // MediaPipe landmark indices: [knuckle (MCP), first joint (PIP)] for each finger.
 export const FINGERS = {
@@ -57,10 +84,12 @@ const MIDDLE_MCP = 9;
 
 // Scratch objects reused every frame (avoids garbage collection hiccups).
 const v = () => new THREE.Vector3();
-const tmpA = v(), tmpB = v(), tmpC = v(), tmpX = v(), tmpY = v(), tmpZ = v();
+const tmpA = v(), tmpB = v(), tmpC = v(), tmpW = v(), tmpX = v(), tmpY = v(), tmpZ = v(), tmpN = v();
 const tmpM = new THREE.Matrix4();
 const toV = (p, out = new THREE.Vector3()) => out.set(p.x, p.y, p.z);
 const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+const xyLen = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 
 // Contact shadow: a soft dark band on the finger surface, strongest under the ring
 // and fading towards the band's ends and towards the finger's edges.
@@ -98,9 +127,14 @@ export class Overlay {
     this.camera.position.set(0, 0, 4000);
 
     this.smoother = new LandmarkSmoother(21, TUNING.SMOOTH_MIN_CUTOFF, TUNING.SMOOTH_BETA);
+    this.worldSmoother = new LandmarkSmoother(21, TUNING.SMOOTH_MIN_CUTOFF, TUNING.SMOOTH_BETA);
+    this.fitter = new FingerFitter();
     this.layoutKey = '';
     this.handVisible = false;
     this.lastMs = performance.now();
+    this.envIntensity = 1.15;
+    this.tint = [1, 1, 1];
+    this.sync = false;
 
     this.selection = { piece: 'ring', fingers: new Set(['ring']), styles: ['signature'], metal: 'yellow' };
 
@@ -111,7 +145,7 @@ export class Overlay {
     const cylinder = new THREE.CylinderGeometry(1, 1, 1, 28, 1, false);
     const makeOccluder = () => {
       const m = new THREE.Mesh(cylinder, occluderMat);
-      m.renderOrder = -1; // render before everything else
+      m.renderOrder = -1; // render before the jewellery
       m.visible = false;
       this.scene.add(m);
       return m;
@@ -128,9 +162,44 @@ export class Overlay {
 
   async init() {
     this.scene.environment = await makeEnvironment(this.renderer);
-    this.scene.environmentIntensity = 1.15;
+    this.scene.environmentIntensity = this.envIntensity;
   }
 
+  // ---------------------------------------------------------------------------
+  // Camera picture inside the 3D canvas (SYNC_VIDEO)
+  // ---------------------------------------------------------------------------
+  /** Prepares a full-screen plane that shows the video frame behind the jewellery. */
+  attachVideo(video) {
+    if (this.bg) return;
+    // VideoTexture sizes itself from the video's real frame size. We still flag an
+    // upload ourselves right before each render, so picture and jewellery always
+    // come from the very same camera frame.
+    const tex = new THREE.VideoTexture(video);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    this.videoTexture = tex;
+    this.video = video;
+    this.bg = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, depthTest: false, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    this.bg.renderOrder = -10; // first of all
+    this.bg.position.z = -3500;
+    this.bg.visible = false;
+    this.scene.add(this.bg);
+  }
+
+  /** Switches the synced camera picture on or off (off = the plain <video> shows through). */
+  setSync(on) {
+    this.sync = !!(on && TUNING.SYNC_VIDEO && this.bg);
+    if (this.bg) this.bg.visible = this.sync;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pieces
+  // ---------------------------------------------------------------------------
   /** (Re)creates all ring and bangle pieces for the selected designs and metal. */
   rebuild() {
     const { styles, metal } = this.selection;
@@ -151,8 +220,13 @@ export class Overlay {
   adopt(piece) {
     piece.alpha = 0;
     piece.setOpacity(0);
+    piece.setTint(this.tint);
     this.scene.add(piece.group);
     return piece;
+  }
+
+  allPieces() {
+    return [...Object.values(this.fingers).flatMap((s) => s.pieces), ...this.bangles];
   }
 
   /** Adds a soft shadow band on the finger under a ring (child of the ring, so it follows it). */
@@ -186,14 +260,16 @@ export class Overlay {
       this.selection.metal = metal;
       if (!stylesChanged && !wasMix && metal !== 'mix') {
         // Simple recolour: no need to rebuild (keeps pieces visible).
-        Object.values(this.fingers).forEach((s) => s.pieces.forEach((p) => p.setMetal(metal)));
-        this.bangles.forEach((p) => p.setMetal(metal));
+        this.allPieces().forEach((p) => p.setMetal(metal));
         return;
       }
     }
     if (stylesChanged || metalChanged) this.rebuild();
   }
 
+  // ---------------------------------------------------------------------------
+  // Geometry helpers
+  // ---------------------------------------------------------------------------
   /** Recomputes the video→screen mapping. Cheap; called every frame. */
   layout(video, mirror) {
     const W = this.canvas.clientWidth || window.innerWidth;
@@ -209,11 +285,17 @@ export class Overlay {
       Object.assign(this.camera, { left: -W / 2, right: W / 2, top: H / 2, bottom: -H / 2 });
       this.camera.updateProjectionMatrix();
       this.smoother.reset();
+      this.worldSmoother.reset();
     }
     const s = Math.max(W / vw, H / vh); // object-fit: cover
     const dw = vw * s;
     const dh = vh * s;
-    this.map = { W, H, dw, dh, ox: (W - dw) / 2, oy: (H - dh) / 2, mirror };
+    this.map = { W, H, vw, vh, s, dw, dh, ox: (W - dw) / 2, oy: (H - dh) / 2, mirror };
+    if (this.bg) {
+      // The synced camera picture uses exactly the same cover-fit as the <video>.
+      this.bg.scale.set(dw * (mirror ? -1 : 1), dh, 1);
+      this.bg.position.set((W - dw) / 2 + dw / 2 - W / 2, H / 2 - ((H - dh) / 2 + dh / 2), -3500);
+    }
   }
 
   /** Normalized MediaPipe landmark → world point (pixels, origin at screen centre, y up). */
@@ -223,6 +305,29 @@ export class Overlay {
     if (mirror) x = W - x; // the front camera video is mirrored with CSS
     const y = oy + lm.y * dh;
     return { x: x - W / 2, y: H / 2 - y, z: -lm.z * dw * TUNING.Z_SCALE };
+  }
+
+  /** Video pixel → screen pixel (for the ?debug drawing). */
+  videoToScreen(x, y) {
+    const { W, dw, dh, ox, oy, vw, vh, mirror } = this.map;
+    let sx = ox + (x / vw) * dw;
+    if (mirror) sx = W - sx;
+    return [sx, oy + (y / vh) * dh];
+  }
+
+  /**
+   * Direction from landmark i to j. x/y come from the image (exactly what you see);
+   * with WORLD_TILT, the tilt towards/away from the camera comes from MediaPipe's 3D
+   * hand model, which is more reliable than the image depth estimate.
+   */
+  direction(i, j, P, Wl, out) {
+    out.subVectors(P[j], P[i]);
+    if (Wl) {
+      const w = tmpW.subVectors(Wl[j], Wl[i]);
+      const wxy = Math.hypot(w.x, w.y);
+      if (wxy > 1e-6) out.z = clamp(w.z / wxy, -4, 4) * Math.hypot(out.x, out.y);
+    }
+    return out;
   }
 
   /**
@@ -245,54 +350,110 @@ export class Overlay {
     piece.setOpacity(easeOut(piece.alpha));
   }
 
+  // ---------------------------------------------------------------------------
+  // Per-frame update
+  // ---------------------------------------------------------------------------
   /**
-   * Called once per video frame with MediaPipe landmarks (or null when no hand).
+   * Called once per video frame with the detection result ({ landmarks, world }) or null.
    */
-  update(landmarks, video, mirror, nowMs) {
+  update(hand, video, mirror, nowMs) {
     const dt = Math.min(nowMs - this.lastMs, 100);
     this.lastMs = nowMs;
     this.layout(video, mirror);
+    const t = nowMs / 1000;
 
-    if (!landmarks) {
+    if (!hand) {
       // Tracking lost: hide everything instantly.
-      if (this.handVisible) this.smoother.reset();
+      if (this.handVisible) { this.smoother.reset(); this.worldSmoother.reset(); }
       this.handVisible = false;
+      if (TUNING.AUTO_FIT) this.fitter.update(video, null, [], nowMs);
       this.hideAll();
       return;
     }
     this.handVisible = true;
 
-    const pts = this.smoother.apply(landmarks.map((lm) => this.toWorld(lm)), nowMs / 1000);
-    const P = pts.map((p) => toV(p));
+    // ---- Smoothed landmarks (screen pixels) ------------------------------------
+    const raw = hand.landmarks.map((lm) => this.toWorld(lm));
+    const rawScale = Math.max(xyLen(raw[5], raw[17]), 30);
+    const P = this.smoother
+      .apply(raw, t, TUNING.SMOOTH_PER_HAND ? rawScale : 1)
+      .map((p) => toV(p));
 
-    // Hand scale = knuckle width, but never less than what the hand length implies
-    // (when the hand is turned edge-on the knuckle width shrinks on screen).
-    const handLen = P[WRIST].distanceTo(P[MIDDLE_MCP]);
-    const scale = Math.max(P[5].distanceTo(P[17]), handLen * TUNING.HAND_LENGTH_TO_SCALE);
+    // ---- 3D hand model (metres), turned into our axes and mirrored like the video ----
+    let Wl = null;
+    if (TUNING.WORLD_TILT && hand.world) {
+      const sx = mirror ? -1 : 1;
+      const conv = hand.world.map((w) => ({ x: sx * w.x, y: -w.y, z: -w.z }));
+      const unit = Math.max(Math.hypot(conv[5].x - conv[17].x, conv[5].y - conv[17].y, conv[5].z - conv[17].z), 0.02);
+      Wl = this.worldSmoother.apply(conv, t, unit).map((p) => toV(p));
+    }
+
+    // ---- Hand scale --------------------------------------------------------------
+    // With the 3D model we undo foreshortening: on-screen length ÷ the share of the
+    // true length that lies flat to the camera. Rings keep their size as the hand turns.
+    let knuckle, handLen;
+    if (Wl) {
+      const flat = (i, j) => {
+        const w = tmpW.subVectors(Wl[j], Wl[i]);
+        const l = w.length();
+        return l > 1e-6 ? Math.max(Math.hypot(w.x, w.y) / l, 0.35) : 1;
+      };
+      knuckle = xyLen(P[5], P[17]) / flat(5, 17);
+      handLen = xyLen(P[WRIST], P[MIDDLE_MCP]) / flat(WRIST, MIDDLE_MCP);
+    } else {
+      knuckle = P[5].distanceTo(P[17]);
+      handLen = P[WRIST].distanceTo(P[MIDDLE_MCP]);
+    }
+    const scale = Math.max(knuckle, handLen * TUNING.HAND_LENGTH_TO_SCALE);
 
     // Palm normal (direction the back/front of the hand faces).
-    const palmNormal = v().crossVectors(tmpA.subVectors(P[5], P[WRIST]), tmpB.subVectors(P[17], P[WRIST]));
+    const src = Wl || P;
+    const palmNormal = v().crossVectors(tmpA.subVectors(src[5], src[WRIST]), tmpB.subVectors(src[17], src[WRIST]));
 
     const showRings = this.selection.piece !== 'bracelet';
     const showBangle = this.selection.piece !== 'ring';
     const fadeStep = dt / TUNING.FADE_MS;
     const q = new THREE.Quaternion();
     const axis = v();
+    const sx = mirror ? -1 : 1;
+
+    // ---- Auto-fit: measure the ringed fingers in the image (about 10×/s) ---------
+    if (TUNING.AUTO_FIT) {
+      const jobs = showRings
+        ? [...this.selection.fingers].map((name) => ({
+            name,
+            mcp: FINGERS[name][0],
+            pip: FINGERS[name][1],
+            halfWidthPx: (scale * TUNING.FINGER_WIDTH[name]) / 2 / this.map.s, // screen px → video px
+          }))
+        : [];
+      if (this.fitter.update(video, hand.landmarks, jobs, nowMs, TUNING.AUTO_FIT_INTERVAL_MS)) this.applyLight();
+    }
 
     // ---- Ring stacks ----------------------------------------------------------
     for (const [name, [mcp, pip]] of Object.entries(FINGERS)) {
       const { pieces, occluder } = this.fingers[name];
       const wanted = showRings && this.selection.fingers.has(name);
 
-      const seg = tmpC.subVectors(P[pip], P[mcp]);
+      const seg = this.direction(mcp, pip, P, Wl, tmpC);
       const segLen = seg.length();
       axis.copy(seg).normalize();
-      const fingerR = (scale * TUNING.FINGER_WIDTH[name]) / 2;
-      const ringScale = fingerR * TUNING.RING_FIT;
       this.basis(seg, palmNormal, q);
 
-      // Stack the rings along the finger, centred 40% of the way from knuckle to joint.
+      const modelR = (scale * TUNING.FINGER_WIDTH[name]) / 2;
+      const fit = TUNING.AUTO_FIT ? this.fitter.get(name) : { ratio: 1, offset: 0 };
+      const fingerR = modelR * fit.ratio;
+      const ringScale = fingerR * TUNING.RING_FIT;
+
+      // Centre of the stack: 40% of the way from knuckle to joint, nudged sideways to
+      // the finger's measured centre. (The fitter's perpendicular, mapped to screen axes.)
       const centre = v().copy(P[mcp]).addScaledVector(seg, TUNING.RING_POSITION);
+      if (fit.offset) {
+        const lenXY = Math.hypot(seg.x, seg.y) || 1;
+        tmpN.set((sx * seg.y) / lenXY, (-sx * seg.x) / lenXY, 0);
+        centre.addScaledVector(tmpN, fit.offset * modelR);
+      }
+
       const { offsets } = stackOffsets(pieces.map((p) => p.width * ringScale), TUNING.STACK_GAP * fingerR);
       pieces.forEach((piece, i) => {
         piece.group.position.copy(centre).addScaledVector(axis, offsets[i]);
@@ -301,17 +462,17 @@ export class Overlay {
         this.fade(piece, wanted, fadeStep);
       });
 
-      // Finger occluder: a cylinder along the finger segment.
+      // Finger occluder: a cylinder along the finger segment, through the same centre line.
       const [a, b] = TUNING.FINGER_OCCLUDER_RANGE;
       occluder.visible = showRings && (wanted || TUNING.OCCLUDE_ALL_FINGERS);
-      occluder.position.copy(P[mcp]).addScaledVector(seg, (a + b) / 2);
+      occluder.position.copy(centre).addScaledVector(seg, (a + b) / 2 - TUNING.RING_POSITION);
       occluder.quaternion.copy(q);
       const r = fingerR * TUNING.FINGER_OCCLUDER_FIT;
       occluder.scale.set(r, Math.max(segLen * (b - a), 1), r);
     }
 
     // ---- Bangle stack -----------------------------------------------------------
-    const dir = tmpC.subVectors(P[MIDDLE_MCP], P[WRIST]).normalize();
+    const dir = this.direction(WRIST, MIDDLE_MCP, P, Wl, tmpC).normalize();
     this.basis(dir, palmNormal, q);
     const br = scale * TUNING.BRACELET_RADIUS;
     // The first bangle sits at BRACELET_POSITION; the rest stack up the arm.
@@ -333,6 +494,17 @@ export class Overlay {
     this.wristOccluder.scale.set(scale * TUNING.WRIST_HALF_WIDTH, handLen * 0.9 + total, scale * TUNING.WRIST_HALF_DEPTH);
   }
 
+  /** Room light → gold brightness and colour (LIGHT_MATCH). */
+  applyLight() {
+    if (!TUNING.LIGHT_MATCH || !this.fitter.light.ready) return;
+    const { intensity, tint } = this.fitter.light;
+    this.scene.environmentIntensity = this.envIntensity * intensity;
+    if (tint.some((c, i) => Math.abs(c - this.tint[i]) > 0.004)) {
+      this.tint = [...tint];
+      this.allPieces().forEach((p) => p.setTint(this.tint));
+    }
+  }
+
   hideAll() {
     for (const { pieces, occluder } of Object.values(this.fingers)) {
       pieces.forEach((p) => this.fade(p, false, 0));
@@ -343,6 +515,14 @@ export class Overlay {
   }
 
   render() {
+    if (this.sync && this.video && this.video.readyState >= 2) this.videoTexture.needsUpdate = true;
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Blank canvas (used when leaving the try-on, so no old frame flashes on return). */
+  clear() {
+    this.hideAll();
+    this.setSync(false);
+    this.renderer.clear();
   }
 }
