@@ -31,8 +31,9 @@ export class BrowseViewer {
     this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.toneMapping = THREE.NeutralToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
@@ -61,7 +62,7 @@ export class BrowseViewer {
     this.look = { styles: [], metal: '' };
     this.spin = 0;
     this.running = false;
-    this.ready = makeEnvironment(this.renderer).then((env) => {
+    this.ready = makeEnvironment(this.renderer, { size: 512 }).then((env) => {
       this.scene.environment = env;
       this.scene.environmentIntensity = 1.1;
     });
@@ -129,6 +130,10 @@ export class BrowseViewer {
     }
     this.camera.lookAt(0, -0.25, 0);
     this.camera.updateProjectionMatrix();
+    // Bead detail follows on-screen size (px per unit at the pieces' distance).
+    const pxPerUnit = h / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.camera.position.length());
+    this.rings.pieces.forEach((p) => p.setDetail(p.beadRadius * RING_SCALE * pxPerUnit));
+    this.bangles.pieces.forEach((p) => p.setDetail(p.beadRadius * pxPerUnit));
   }
 
   async start() {

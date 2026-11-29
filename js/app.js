@@ -258,6 +258,9 @@ async function ensureOverlay() {
   if (CLASSIC) useClassic();
   overlay = new Overlay($('#overlay'));
   overlay.attachVideo(video);
+  // `?quality=high|medium|low` pins a quality tier (for testing); otherwise it adapts.
+  const q = { high: 2, medium: 1, low: 0 }[PARAMS.get('quality')];
+  if (q !== undefined) overlay.lockTier(q);
   await overlay.init();
   overlay.setSelection({ piece: state.piece, fingers: state.fingers, styles: state.styles, metal: state.metal });
   if (DEBUG) window.perlee = { overlay, TUNING };

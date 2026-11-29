@@ -15,8 +15,8 @@
 //  • LIGHT_MATCH: the gold dims and warms with the room.
 
 import * as THREE from 'three';
-import { createPiece, makeEnvironment, metalAt, stackOffsets } from './jewellery.js';
-import { LandmarkSmoother } from './oneEuro.js';
+import { createPiece, makeEnvironment, metalAt, stackOffsets, setBandQuality } from './jewellery.js';
+import { LandmarkSmoother, OneEuroFilter } from './oneEuro.js';
 import { FingerFitter } from './fit.js';
 
 // ============================================================================
@@ -37,8 +37,9 @@ export const TUNING = {
   FINGER_OCCLUDER_FIT: 0.97, // invisible finger cylinder radius ÷ finger radius
   FINGER_OCCLUDER_RANGE: [-0.5, 1.15], // cylinder extent along the finger, in MCP→PIP lengths
   OCCLUDE_ALL_FINGERS: true, // hide ring parts that pass behind neighbouring fingers too
-  CONTACT_SHADOW: 0.3,      // soft shadow where each ring meets the finger (0 = off)
-  SHADOW_SPREAD: 1.9,       // shadow width ÷ ring width
+  CONTACT_SHADOW: 0.32,     // soft shadow where each ring meets the finger (0 = off)
+  SHADOW_SPREAD: 2.1,       // shadow width ÷ ring width
+  FINGER_TAPER: 0.92,       // occluder radius at the first joint ÷ at the knuckle (fingers taper)
   Z_SCALE: 1.0,             // how much MediaPipe depth (z) places pieces towards the camera
   HAND_LENGTH_TO_SCALE: 0.68, // wrist→middle knuckle length × this ≈ knuckle width (used when the hand is edge-on)
 
@@ -50,6 +51,15 @@ export const TUNING = {
   WRIST_HALF_DEPTH: 0.30,
 
   FADE_MS: 380,             // fade-in time when the hand (re)appears
+  HOLD_MS: 160,             // hold the jewellery steady through brief tracking blinks
+  SCALE_SMOOTH: [1.0, 2.0], // One Euro on ring size [min cutoff Hz, beta]: no size jumps
+
+  // ---- Look ----
+  EXPOSURE: 1.1,            // ACES filmic tone mapping exposure
+  ENV_INTENSITY: 1.0,       // studio reflection strength
+  GLOW: 0.14,               // soft glow on the brightest glints only (0 = off)
+  GLOW_THRESHOLD: 8,        // HDR brightness a reflection needs before it glows
+  REFLECTION_PARALLAX: 1,   // moving the hand across the frame turns reflections, as with a real lens
 
   // ---- Advanced mode (see top of file); `?classic` restores the previous behaviour ----
   SYNC_VIDEO: true,
@@ -68,7 +78,7 @@ export const TUNING = {
 export function useClassic() {
   Object.assign(TUNING, {
     SYNC_VIDEO: false, AUTO_FIT: false, WORLD_TILT: false, LIGHT_MATCH: false,
-    SMOOTH_PER_HAND: false, SMOOTH_MIN_CUTOFF: 1.6, SMOOTH_BETA: 0.006,
+    SMOOTH_PER_HAND: false, SMOOTH_MIN_CUTOFF: 1.6, SMOOTH_BETA: 0.006, HOLD_MS: 0,
   });
 }
 
@@ -113,14 +123,55 @@ const SHADOW_FRAGMENT = /* glsl */`
     gl_FragColor = vec4(0.08, 0.05, 0.02, uOpacity * along * edge);
   }`;
 
+// Glow: the jewellery alone is rendered small and in high dynamic range; only
+// reflections brighter than GLOW_THRESHOLD survive, are blurred, and are added back
+// softly. Ordinary gold never glows: just the brightest glints get a fine halo.
+const QUAD_VERTEX = /* glsl */`
+  varying vec2 vUv;
+  void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+const BLUR_FRAGMENT = /* glsl */`
+  uniform sampler2D tSrc;
+  uniform vec2 uDir;
+  uniform float uThreshold;
+  varying vec2 vUv;
+  vec3 pick(vec2 uv) { return max(texture2D(tSrc, uv).rgb - uThreshold, 0.0); }
+  void main() {
+    vec3 sum = pick(vUv) * 0.2270270270;
+    sum += (pick(vUv + uDir * 1.3846153846) + pick(vUv - uDir * 1.3846153846)) * 0.3162162162;
+    sum += (pick(vUv + uDir * 3.2307692308) + pick(vUv - uDir * 3.2307692308)) * 0.0702702703;
+    gl_FragColor = vec4(sum, 1.0);
+  }`;
+const GLOW_FRAGMENT = /* glsl */`
+  uniform sampler2D tGlow;
+  uniform float uStrength;
+  varying vec2 vUv;
+  void main() {
+    vec3 g = texture2D(tGlow, vUv).rgb * uStrength;
+    g = mix(g, vec3(dot(g, vec3(0.299, 0.587, 0.114))), 0.6); // mostly white light, a hint of gold
+    g = g / (1.0 + g);                        // soft, never clipped
+    gl_FragColor = vec4(g * vec3(1.0, 0.97, 0.9), 0.0); // alpha untouched
+  }`;
+
+/** Quality tiers: 2 = full, 1 = lighter, 0 = lightest. Chosen down quietly if the phone struggles. */
+const TIERS = {
+  2: { pixelRatio: 2, beadDetail: 3, glow: true, envSize: 512 },
+  1: { pixelRatio: 1.5, beadDetail: 2, glow: false, envSize: 512 },
+  0: { pixelRatio: 1, beadDetail: 1, glow: false, envSize: 256 },
+};
+
 export class Overlay {
   constructor(canvas) {
     this.canvas = canvas;
     this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0x000000, 0);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.toneMapping = THREE.NeutralToneMapping;
-    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = TUNING.EXPOSURE;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.tier = 2;
+    this.tierLocked = false;
+    this.lastTierChange = performance.now();
+    this.frameDt = 0;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, TIERS[2].pixelRatio));
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 8000);
@@ -132,9 +183,15 @@ export class Overlay {
     this.layoutKey = '';
     this.handVisible = false;
     this.lastMs = performance.now();
-    this.envIntensity = 1.15;
+    this.envIntensity = TUNING.ENV_INTENSITY;
     this.tint = [1, 1, 1];
     this.sync = false;
+    this.lastHandMs = -Infinity;
+    // Ring size is smoothed on its own, so it never jumps when the fit updates.
+    this.sizeFilters = {};
+    for (const name of [...Object.keys(FINGERS), 'bangle']) {
+      this.sizeFilters[name] = new OneEuroFilter(...TUNING.SCALE_SMOOTH);
+    }
 
     this.selection = { piece: 'ring', fingers: new Set(['ring']), styles: ['signature'], metal: 'yellow' };
 
@@ -142,7 +199,8 @@ export class Overlay {
     // Anything of the jewellery behind these shapes (the back of a band, the far
     // side of a bangle) fails the depth test and disappears, so it looks worn.
     const occluderMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true });
-    const cylinder = new THREE.CylinderGeometry(1, 1, 1, 28, 1, false);
+    // A gently tapered finger: wider at the knuckle (bottom, −Y) than at the first joint (+Y).
+    const cylinder = new THREE.CylinderGeometry(TUNING.FINGER_TAPER, 1, 1, 32, 1, false);
     const makeOccluder = () => {
       const m = new THREE.Mesh(cylinder, occluderMat);
       m.renderOrder = -1; // render before the jewellery
@@ -161,8 +219,118 @@ export class Overlay {
   }
 
   async init() {
-    this.scene.environment = await makeEnvironment(this.renderer);
+    this.scene.environment = await makeEnvironment(this.renderer, { size: TIERS[this.tier].envSize });
     this.scene.environmentIntensity = this.envIntensity;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Quality: start at full quality; if the phone can't keep up, step down quietly.
+  // ---------------------------------------------------------------------------
+  /** Pins a tier (from `?quality=` in the link, for testing). */
+  lockTier(tier) {
+    this.tierLocked = true;
+    this.applyTier(tier);
+  }
+
+  applyTier(tier) {
+    this.tier = tier;
+    const t = TIERS[tier];
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, t.pixelRatio));
+    this.layoutKey = '';            // forces a resize on the next frame
+    setBandQuality(tier);
+    this.allPieces().forEach((p) => p.setMaxDetail(t.beadDetail));
+    if (!t.glow) this.disposeGlow();
+  }
+
+  /** Frame-time watchdog: below ~22 fps for a few seconds → one tier down. */
+  watchPerformance(dt, nowMs) {
+    this.frameDt = this.frameDt ? this.frameDt * 0.94 + dt * 0.06 : dt;
+    if (this.tierLocked || this.tier === 0) return;
+    if (this.frameDt > 45 && nowMs - this.lastTierChange > 2500) {
+      this.applyTier(this.tier - 1);
+      this.lastTierChange = nowMs;
+      this.frameDt = 0;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Glow on the brightest glints
+  // ---------------------------------------------------------------------------
+  ensureGlow() {
+    if (this.glow) return this.glow;
+    const opts = { type: THREE.HalfFloatType, depthBuffer: true };
+    const quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const blur = new THREE.ShaderMaterial({
+      uniforms: { tSrc: { value: null }, uDir: { value: new THREE.Vector2() }, uThreshold: { value: 0 } },
+      vertexShader: QUAD_VERTEX, fragmentShader: BLUR_FRAGMENT, depthTest: false, depthWrite: false,
+    });
+    const composite = new THREE.ShaderMaterial({
+      uniforms: { tGlow: { value: null }, uStrength: { value: TUNING.GLOW } },
+      vertexShader: QUAD_VERTEX, fragmentShader: GLOW_FRAGMENT,
+      transparent: true, depthTest: false, depthWrite: false,
+      // Adds light to the colour; leaves the canvas transparency alone.
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), blur);
+    quad.frustumCulled = false;
+    const quadScene = new THREE.Scene();
+    quadScene.add(quad);
+    this.glow = {
+      scene: new THREE.WebGLRenderTarget(1, 1, opts),
+      a: new THREE.WebGLRenderTarget(1, 1, { ...opts, depthBuffer: false }),
+      b: new THREE.WebGLRenderTarget(1, 1, { ...opts, depthBuffer: false }),
+      blur, composite, quad, quadScene, quadCamera, w: 0, h: 0,
+    };
+    return this.glow;
+  }
+
+  disposeGlow() {
+    if (!this.glow) return;
+    const g = this.glow;
+    [g.scene, g.a, g.b, g.blur, g.composite, g.quad.geometry].forEach((x) => x.dispose());
+    this.glow = null;
+  }
+
+  renderGlow() {
+    const g = this.ensureGlow();
+    const r = this.renderer;
+    const size = r.getDrawingBufferSize(new THREE.Vector2());
+    const w = Math.max(1, Math.round(size.x / 3)), h = Math.max(1, Math.round(size.y / 3)); // fine halo
+    if (w !== g.w || h !== g.h) {
+      [g.scene, g.a, g.b].forEach((t) => t.setSize(w, h));
+      g.w = w; g.h = h;
+    }
+    // 1. The jewellery alone (no camera picture), in HDR.
+    const bgVisible = this.bg ? this.bg.visible : false;
+    if (this.bg) this.bg.visible = false;
+    r.setRenderTarget(g.scene);
+    r.setClearColor(0x000000, 0);
+    r.clear();
+    r.render(this.scene, this.camera);
+    if (this.bg) this.bg.visible = bgVisible;
+    // 2. Keep only the brightest glints and blur them (two passes).
+    g.quad.material = g.blur;
+    g.blur.uniforms.tSrc.value = g.scene.texture;
+    g.blur.uniforms.uDir.value.set(1 / w, 0);
+    g.blur.uniforms.uThreshold.value = TUNING.GLOW_THRESHOLD;
+    r.setRenderTarget(g.a);
+    r.render(g.quadScene, g.quadCamera);
+    g.blur.uniforms.tSrc.value = g.a.texture;
+    g.blur.uniforms.uDir.value.set(0, 1 / h);
+    g.blur.uniforms.uThreshold.value = 0;
+    r.setRenderTarget(g.b);
+    r.render(g.quadScene, g.quadCamera);
+    // 3. Add the halo on top of the finished picture.
+    r.setRenderTarget(null);
+    g.quad.material = g.composite;
+    g.composite.uniforms.tGlow.value = g.b.texture;
+    g.composite.uniforms.uStrength.value = TUNING.GLOW;
+    const autoClear = r.autoClear;
+    r.autoClear = false;
+    r.render(g.quadScene, g.quadCamera);
+    r.autoClear = autoClear;
   }
 
   // ---------------------------------------------------------------------------
@@ -221,6 +389,7 @@ export class Overlay {
     piece.alpha = 0;
     piece.setOpacity(0);
     piece.setTint(this.tint);
+    piece.setMaxDetail(TIERS[this.tier ?? 2].beadDetail);
     this.scene.add(piece.group);
     return piece;
   }
@@ -282,6 +451,7 @@ export class Overlay {
       // and forget smoothed positions (they were in the old coordinates).
       this.layoutKey = key;
       this.renderer.setSize(W, H, false);
+      Object.values(this.sizeFilters || {}).forEach((f) => f.reset());
       Object.assign(this.camera, { left: -W / 2, right: W / 2, top: H / 2, bottom: -H / 2 });
       this.camera.updateProjectionMatrix();
       this.smoother.reset();
@@ -362,15 +532,24 @@ export class Overlay {
     this.layout(video, mirror);
     const t = nowMs / 1000;
 
+    this.watchPerformance(dt, nowMs);
+
     if (!hand) {
-      // Tracking lost: hide everything instantly.
-      if (this.handVisible) { this.smoother.reset(); this.worldSmoother.reset(); }
+      // A blink of a few frames: hold the jewellery exactly where it was.
+      if (this.handVisible && nowMs - this.lastHandMs < TUNING.HOLD_MS) return;
+      // Really gone: hide everything at once and start fresh next time.
+      if (this.handVisible) {
+        this.smoother.reset();
+        this.worldSmoother.reset();
+        Object.values(this.sizeFilters).forEach((f) => f.reset());
+      }
       this.handVisible = false;
       if (TUNING.AUTO_FIT) this.fitter.update(video, null, [], nowMs);
       this.hideAll();
       return;
     }
     this.handVisible = true;
+    this.lastHandMs = nowMs;
 
     // ---- Smoothed landmarks (screen pixels) ------------------------------------
     const raw = hand.landmarks.map((lm) => this.toWorld(lm));
@@ -413,6 +592,21 @@ export class Overlay {
     const showRings = this.selection.piece !== 'bracelet';
     const showBangle = this.selection.piece !== 'ring';
     const fadeStep = dt / TUNING.FADE_MS;
+
+    // Light in motion. The jewellery turns with the hand, so its reflections already
+    // glide as the hand rotates. A real lens also sees an object from a slightly
+    // different angle as it moves across the frame; turning the studio reflections by
+    // that same angle (focal length of a phone's main camera) makes highlights travel
+    // across the beads as the hand moves, too. Landmarks are smoothed, so this is smooth.
+    if (TUNING.REFLECTION_PARALLAX) {
+      const f = 0.75 * Math.max(this.map.dw, this.map.dh);
+      const hc = P[MIDDLE_MCP];
+      this.scene.environmentRotation.set(
+        Math.atan(hc.y / f) * TUNING.REFLECTION_PARALLAX,
+        -Math.atan(hc.x / f) * TUNING.REFLECTION_PARALLAX,
+        0,
+      );
+    }
     const q = new THREE.Quaternion();
     const axis = v();
     const sx = mirror ? -1 : 1;
@@ -442,7 +636,8 @@ export class Overlay {
 
       const modelR = (scale * TUNING.FINGER_WIDTH[name]) / 2;
       const fit = TUNING.AUTO_FIT ? this.fitter.get(name) : { ratio: 1, offset: 0 };
-      const fingerR = modelR * fit.ratio;
+      // Size smoothed on its own (speed measured relative to the size itself).
+      const fingerR = this.sizeFilters[name].filter(modelR * fit.ratio, t, modelR);
       const ringScale = fingerR * TUNING.RING_FIT;
 
       // Centre of the stack: 40% of the way from knuckle to joint, nudged sideways to
@@ -459,22 +654,29 @@ export class Overlay {
         piece.group.position.copy(centre).addScaledVector(axis, offsets[i]);
         piece.group.quaternion.copy(q);
         piece.group.scale.setScalar(ringScale);
+        if (wanted) piece.setDetail(piece.beadRadius * ringScale); // bead radius on screen, px
         this.fade(piece, wanted, fadeStep);
       });
 
-      // Finger occluder: a cylinder along the finger segment, through the same centre line.
+      // Finger occluder: a tapered cylinder along the finger segment, through the same
+      // centre line. Where a ring is worn, the finger fills it exactly (as a real finger
+      // does), so no part of the band's far side can peek out past the finger's edges.
       const [a, b] = TUNING.FINGER_OCCLUDER_RANGE;
       occluder.visible = showRings && (wanted || TUNING.OCCLUDE_ALL_FINGERS);
       occluder.position.copy(centre).addScaledVector(seg, (a + b) / 2 - TUNING.RING_POSITION);
       occluder.quaternion.copy(q);
-      const r = fingerR * TUNING.FINGER_OCCLUDER_FIT;
+      const along = (TUNING.RING_POSITION - a) / (b - a);          // ring's place on the cylinder, 0..1
+      const taperAtRing = 1 + (TUNING.FINGER_TAPER - 1) * along;
+      const r = wanted
+        ? (ringScale * 0.993) / taperAtRing                         // = inside of the ring, at the ring
+        : fingerR * TUNING.FINGER_OCCLUDER_FIT;
       occluder.scale.set(r, Math.max(segLen * (b - a), 1), r);
     }
 
     // ---- Bangle stack -----------------------------------------------------------
     const dir = this.direction(WRIST, MIDDLE_MCP, P, Wl, tmpC).normalize();
     this.basis(dir, palmNormal, q);
-    const br = scale * TUNING.BRACELET_RADIUS;
+    const br = this.sizeFilters.bangle.filter(scale * TUNING.BRACELET_RADIUS, t, scale * TUNING.BRACELET_RADIUS);
     // The first bangle sits at BRACELET_POSITION; the rest stack up the arm.
     const widths = this.bangles.map((p) => p.width * br);
     const { offsets, total } = stackOffsets(widths, TUNING.BANGLE_GAP * br);
@@ -484,6 +686,7 @@ export class Overlay {
       piece.group.position.copy(first).addScaledVector(dir, -along);
       piece.group.quaternion.copy(q);
       piece.group.scale.set(br, br, br * TUNING.BRACELET_OVAL);
+      if (showBangle) piece.setDetail(piece.beadRadius * br);
       this.fade(piece, showBangle, fadeStep);
     });
 
@@ -517,6 +720,7 @@ export class Overlay {
   render() {
     if (this.sync && this.video && this.video.readyState >= 2) this.videoTexture.needsUpdate = true;
     this.renderer.render(this.scene, this.camera);
+    if (TUNING.GLOW > 0 && TIERS[this.tier].glow && this.handVisible) this.renderGlow();
   }
 
   /** Blank canvas (used when leaving the try-on, so no old frame flashes on return). */

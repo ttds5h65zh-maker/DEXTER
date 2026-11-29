@@ -1,20 +1,32 @@
-// Original jewellery models inspired by golden beads (not copies of any real product).
+// Jewellery models: original designs in the spirit of fine golden beadwork.
 // Four designs, each available as a ring and as a bangle, so they can be stacked:
-//  • Signature: a polished band edged on both sides with a row of tiny beads
-//  • Beads:     a single row of round gold beads
-//  • Twin:      two offset rows of beads
-//  • Lumière:   gold beads alternating with small bezel-set white stones
+//  • Signature: a polished, slightly domed band, a row of gold beads along each edge,
+//               each row framed by a fine rounded rim
+//  • Beads:     a single row of gold beads seated between two fine rims
+//  • Twin:      two offset rows of beads between fine rims
+//  • Lumière:   gold beads alternating with small bezel-set white stones, between rims
+//
+// Craftsmanship details:
+//  • Every band is "lathe-turned" from a precise cross-section drawn in millimetres
+//    (rims, bead seats, domed centre, softened edges, comfort-fit inside), then scaled
+//    so the inside diameter matches the finger. Proportions follow typical fine
+//    jewellery: ring inside Ø17.3 mm, Signature band 4.0 mm wide, beads Ø0.84 mm.
+//  • Beads are perfect spheres of identical size, evenly spaced on exact circles,
+//    and both rows of the Signature line up bead for bead.
+//  • Beads use a geodesic sphere whose detail rises with on-screen size (setDetail),
+//    so no facets are visible up close, and tiny beads stay cheap and flicker-free.
 //
 // Everything is built in "unit" space: the axis runs along +Y and the inner radius
-// is about 1, so the overlay just scales each piece to the finger or wrist radius.
+// is 1, so the overlay just scales each piece to the finger or wrist radius.
 // Each piece reports its `width` (along the axis) so pieces can be stacked.
 
 import * as THREE from 'three';
 
+// Metal colours (sRGB) chosen to read as warm 18k golds under ACES filmic tone mapping.
 export const METALS = {
-  yellow: { label: 'Yellow gold', short: 'Yellow', color: '#F4CE7E' },
-  rose:   { label: 'Rose gold',   short: 'Rose',   color: '#EDB49A' },
-  white:  { label: 'White gold',  short: 'White',  color: '#E4E2DD' },
+  yellow: { label: 'Yellow gold', short: 'Yellow', color: '#EFB65A' },
+  rose:   { label: 'Rose gold',   short: 'Rose',   color: '#EDA889' },
+  white:  { label: 'White gold',  short: 'White',  color: '#E9E8E4' },
   mix:    { label: 'Mixed golds', short: 'Mix',    color: null },
 };
 const MIX_ORDER = ['yellow', 'rose', 'white'];
@@ -32,6 +44,31 @@ export const STYLES = {
 };
 
 // ---------------------------------------------------------------------------
+// Specifications in millimetres. Ri = inside radius; y runs across the band.
+// ---------------------------------------------------------------------------
+const SPECS = {
+  ring: {
+    //            inside   width  shank   rim    centre band      bead rows
+    signature: { Ri: 8.65, W: 4.0, seat: 1.0, rim: 0.2, band: { half: 0.75, height: 0.55 }, rows: 'edges' },
+    beads:     { Ri: 8.65, W: 2.3, seat: 0.7, rim: 0.2, rows: 'single', bead: 0.75 },
+    twin:      { Ri: 8.65, W: 2.84, seat: 0.7, rim: 0.2, rows: 'twin', bead: 0.5 },
+    lumiere:   { Ri: 8.65, W: 2.3, seat: 0.75, rim: 0.2, rows: 'lumiere', bead: 0.7, stone: 0.62 },
+  },
+  bangle: {
+    signature: { Ri: 29, W: 6.0, seat: 1.2, rim: 0.6, rows: 'single', bead: 1.8 },
+    beads:     { Ri: 29, W: 6.4, seat: 1.2, rim: 0.5, rows: 'single', bead: 2.2 },
+    twin:      { Ri: 29, W: 7.3, seat: 1.2, rim: 0.5, rows: 'twin', bead: 1.3 },
+    lumiere:   { Ri: 29, W: 5.2, seat: 1.2, rim: 0.5, rows: 'lumiere', bead: 1.6, stone: 1.4 },
+  },
+};
+
+// Quality: how finely the bands are turned (set by the overlay's quality tier).
+let BAND_SEGMENTS = 192;
+export function setBandQuality(level) {
+  BAND_SEGMENTS = level >= 2 ? 192 : level === 1 ? 144 : 96;
+}
+
+// ---------------------------------------------------------------------------
 // Shared geometries (built once, reused by every piece)
 // ---------------------------------------------------------------------------
 const cache = new Map();
@@ -40,40 +77,126 @@ const cached = (key, make) => {
   return cache.get(key);
 };
 
-const sphereGeo = (r) => cached(`sphere:${r}`, () => new THREE.SphereGeometry(r, 20, 14));
+/** Geodesic unit spheres (no poles, even facets) at increasing detail. */
+const BEAD_LODS = [1, 2, 3, 4].map((d) => cached(`bead:${d}`, () => new THREE.IcosahedronGeometry(1, d * 2)));
+// detail 2/4/6/8 → 180 / 500 / 980 / 1,620 triangles per bead
 
-/** A torus around the Y axis, stretched along Y so it reads as a flat band. */
-const bandGeo = (radius, tube, stretch = 1) => cached(`band:${radius}:${tube}:${stretch}`, () => {
-  const g = new THREE.TorusGeometry(radius, tube, 24, 160);
-  g.rotateX(Math.PI / 2);
-  g.scale(1, stretch, 1);
-  return g;
-});
+/**
+ * The band, turned on a lathe from a closed cross-section (counter-clockwise in
+ * radius/axis space): softened inner edges, side walls, a rounded rim, the flat bead
+ * seat, the domed centre band, the second seat and rim, and a comfort-fit inside.
+ * Small concave corners are filleted so light flows smoothly over every edge.
+ */
+function bandGeometry(spec) {
+  const key = `band:${JSON.stringify(spec)}:${BAND_SEGMENTS}`;
+  return cached(key, () => {
+    const { Ri, W, seat, rim } = spec;
+    const hw = W / 2;
+    const Rs = Ri + seat;              // radius of the bead seat
+    const c = Math.min(0.3, seat * 0.35); // inner edge softening
+    const pts = [];
+    const add = (r, y) => pts.push(new THREE.Vector2(r, y));
+    const arc = (cr, cy, rad, a0, a1, n) => {
+      for (let i = 0; i <= n; i++) {
+        const a = a0 + ((a1 - a0) * i) / n;
+        add(cr + rad * Math.cos(a), cy + rad * Math.sin(a));
+      }
+    };
 
-/** A small round "brilliant" stone, table facing +Y. Faceted via flat shading. */
-const stoneGeo = (r) => cached(`stone:${r}`, () => new THREE.LatheGeometry([
-  new THREE.Vector2(0.001, -0.62 * r),  // culet
-  new THREE.Vector2(r, -0.04 * r),      // girdle
-  new THREE.Vector2(r, 0.04 * r),
-  new THREE.Vector2(0.58 * r, 0.3 * r), // crown → table edge
-  new THREE.Vector2(0.001, 0.3 * r),    // table centre
-], 10));
+    // Inner bottom edge → side wall → left rim (over the top)
+    arc(Ri + c, -hw + c, c, Math.PI, 1.5 * Math.PI, 8);
+    add(Rs - rim * 0.5, -hw);
+    arc(Rs, -hw + rim, rim, -0.5 * Math.PI, 0.5 * Math.PI, 20);
 
-/** A thin gold rim (bezel) around a stone, axis +Y. */
-const bezelGeo = (r) => cached(`bezel:${r}`, () => {
-  const g = new THREE.TorusGeometry(r * 1.06, r * 0.2, 8, 28);
-  g.rotateX(Math.PI / 2);
-  return g;
-});
+    // Seat and (optionally) the domed centre band
+    if (spec.band) {
+      const { half, height } = spec.band;
+      add(Rs, -half - 0.02);
+      const n = 36, p = 3.2;
+      for (let i = 0; i <= n; i++) {
+        const t = Math.PI - (Math.PI * i) / n;           // π → 0 sweeps y from −half to +half
+        const ct = Math.cos(t), st = Math.sin(t);
+        const y = half * Math.sign(ct) * Math.pow(Math.abs(ct), 2 / p);
+        const dome = 1 - 0.12 * (y / half) ** 2;          // gentle crown
+        add(Rs + height * Math.pow(Math.abs(st), 2 / p) * dome, y);
+      }
+      add(Rs, half + 0.02);
+    } else {
+      add(Rs, 0);
+    }
+
+    // Right rim → side wall → inner top edge → comfort-fit inside → close
+    arc(Rs, hw - rim, rim, -0.5 * Math.PI, 0.5 * Math.PI, 20);
+    add(Rs - rim * 0.5, hw);
+    arc(Ri + c, hw - c, c, 0.5 * Math.PI, Math.PI, 8);
+    const comfort = 0.06;
+    for (let i = 1; i < 12; i++) {
+      const y = hw - c - ((W - 2 * c) * i) / 12;
+      add(Ri - comfort * (1 - (y / (hw - c)) ** 2), y);
+    }
+    pts.push(pts[0].clone());
+
+    const smooth = roundCorners(pts, Math.min(0.06, rim * 0.3));
+    const scaled = smooth.map((p) => new THREE.Vector2(p.x / Ri, p.y / Ri));
+    return new THREE.LatheGeometry(scaled, BAND_SEGMENTS);
+  });
+}
+
+/** Replaces sharp corners in a polyline with small quadratic fillets. */
+function roundCorners(points, radius) {
+  const out = [points[0]];
+  for (let i = 1; i < points.length - 1; i++) {
+    const a = points[i - 1], b = points[i], c2 = points[i + 1];
+    const d1 = b.clone().sub(a), d2 = c2.clone().sub(b);
+    const l1 = d1.length(), l2 = d2.length();
+    const turn = Math.acos(THREE.MathUtils.clamp(d1.dot(d2) / (l1 * l2 || 1), -1, 1));
+    if (turn < 0.5 || l1 < 1e-6 || l2 < 1e-6) { out.push(b); continue; }
+    const r = Math.min(radius, l1 * 0.45, l2 * 0.45);
+    const p0 = b.clone().addScaledVector(d1, -r / l1);
+    const p2 = b.clone().addScaledVector(d2, r / l2);
+    for (let k = 0; k <= 6; k++) {
+      const t = k / 6;
+      out.push(new THREE.Vector2(
+        (1 - t) ** 2 * p0.x + 2 * (1 - t) * t * b.x + t * t * p2.x,
+        (1 - t) ** 2 * p0.y + 2 * (1 - t) * t * b.y + t * t * p2.y,
+      ));
+    }
+  }
+  out.push(points[points.length - 1]);
+  return out;
+}
+
+/** A round brilliant-cut stone (table up, +Y), faceted with flat shading. Unit girdle radius. */
+const stoneGeo = cached('stone', () => new THREE.LatheGeometry([
+  new THREE.Vector2(0.001, -0.86),   // culet
+  new THREE.Vector2(0.5, -0.42),     // lower pavilion break
+  new THREE.Vector2(1.0, -0.02),     // girdle
+  new THREE.Vector2(1.0, 0.03),
+  new THREE.Vector2(0.78, 0.2),      // crown (≈34°)
+  new THREE.Vector2(0.56, 0.33),     // star facets → table edge
+  new THREE.Vector2(0.001, 0.33),    // table
+], 16));
+
+/** A fine gold bezel cup around a stone (axis +Y). Unit = stone girdle radius. */
+const bezelGeo = cached('bezel', () => new THREE.LatheGeometry(roundCorners([
+  new THREE.Vector2(1.02, -1.2),   // reaches down into the band, so the cup is anchored
+  new THREE.Vector2(1.24, -1.2),
+  new THREE.Vector2(1.24, 0.12),
+  new THREE.Vector2(1.02, 0.12),
+  new THREE.Vector2(1.02, -1.2),
+], 0.07), 48));
 
 // ---------------------------------------------------------------------------
 // Materials
 // ---------------------------------------------------------------------------
-function metalMaterial(metal, roughness) {
+/** Mirror-polished 18k gold: fully metallic, very low roughness, clear-coated. */
+function goldMaterial(metal, roughness) {
   return new THREE.MeshPhysicalMaterial({
     color: METALS[metal].color,
     metalness: 1,
     roughness,
+    clearcoat: 0.55,
+    clearcoatRoughness: 0.04,
     // Transparent only so pieces can fade in; depthWrite keeps occlusion correct.
     transparent: true,
     depthWrite: true,
@@ -82,25 +205,25 @@ function metalMaterial(metal, roughness) {
 
 function stoneMaterial() {
   return new THREE.MeshPhysicalMaterial({
-    color: '#C9D0D8',
+    color: '#C7CED6',
     metalness: 0,
     roughness: 0,
-    ior: 2.4,              // diamond-like reflectivity
+    ior: 2.42,             // diamond
     specularIntensity: 1,
     clearcoat: 1,
     clearcoatRoughness: 0,
-    iridescence: 0.45,     // a touch of colour "fire" in the facets
+    iridescence: 0.35,     // a whisper of colour "fire" in the facets
     iridescenceIOR: 1.8,
     flatShading: true,     // crisp facets that catch the light
-    envMapIntensity: 1.8,
+    envMapIntensity: 2,
     transparent: true,
     depthWrite: true,
   });
 }
 
 // ---------------------------------------------------------------------------
-// Instancing helper: places copies of a geometry on circles around the Y axis.
-// items: [{ angle, radius, y, orient }] (orient = point the copy's +Y outwards)
+// Instancing: identical copies placed on exact circles around the Y axis.
+// items: [{ angle, radius, y, size, orient }] (orient = point the copy's +Y outwards)
 // ---------------------------------------------------------------------------
 const UP = new THREE.Vector3(0, 1, 0);
 function instanced(geometry, material, items) {
@@ -108,111 +231,88 @@ function instanced(geometry, material, items) {
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const p = new THREE.Vector3();
-  const one = new THREE.Vector3(1, 1, 1);
+  const s = new THREE.Vector3();
   const dir = new THREE.Vector3();
   items.forEach((it, i) => {
-    const c = Math.cos(it.angle), s = Math.sin(it.angle);
-    p.set(c * it.radius, it.y, s * it.radius);
-    if (it.orient) q.setFromUnitVectors(UP, dir.set(c, 0, s));
+    const ca = Math.cos(it.angle), sa = Math.sin(it.angle);
+    p.set(ca * it.radius, it.y, sa * it.radius);
+    if (it.orient) q.setFromUnitVectors(UP, dir.set(ca, 0, sa));
     else q.identity();
-    mesh.setMatrixAt(i, m.compose(p, q, one));
+    s.setScalar(it.size);
+    mesh.setMatrixAt(i, m.compose(p, q, s));
   });
   mesh.instanceMatrix.needsUpdate = true;
   return mesh;
 }
 
-/** `count` evenly spaced positions on a circle. */
-function circle(count, radius, y = 0, phase = 0, orient = false) {
+/** `count` beads evenly spaced on a circle: identical size, exact angular steps. */
+function beadRow(count, radius, y, size, phase = 0) {
   return Array.from({ length: count }, (_, k) => ({
-    angle: ((k + phase) / count) * Math.PI * 2, radius, y, orient,
+    angle: ((k + phase) / count) * Math.PI * 2, radius, y, size,
   }));
 }
 
-/** How many beads of radius r fit around a circle of radius R, almost touching. */
-const fit = (R, r, spacing = 1.05) => Math.floor((2 * Math.PI * R) / (2 * r * spacing));
+/** How many beads of radius r fit around a circle of radius R with a hairline gap. */
+const fitCount = (R, r, gap = 0.035) => Math.floor((2 * Math.PI * R) / (2 * r * (1 + gap)));
 
-// ---------------------------------------------------------------------------
-// Design recipes. Sizes are in units of the inner radius.
-// ---------------------------------------------------------------------------
-const RECIPES = {
-  ring: {
-    signature: (mat) => {
-      const R = 1.09, bead = 0.06, edge = 0.175;
-      const n = fit(R, bead);
-      return {
-        width: 2 * (edge + bead),
-        meshes: [
-          new THREE.Mesh(bandGeo(R, 0.09, 1.6), mat.metal),
-          instanced(sphereGeo(bead), mat.bead, [...circle(n, R, edge), ...circle(n, R, -edge, 0.5)]),
-        ],
-      };
-    },
-    beads: (mat) => {
-      const bead = 0.1, R = 1 + bead;
-      return { width: 2 * bead, meshes: [instanced(sphereGeo(bead), mat.bead, circle(fit(R, bead, 1.02), R))] };
-    },
-    twin: (mat) => {
-      const bead = 0.07, R = 1 + bead, off = 0.065;
-      const n = fit(R, bead, 1.02);
-      return {
-        width: 2 * (off + bead),
-        meshes: [instanced(sphereGeo(bead), mat.bead, [...circle(n, R, off), ...circle(n, R, -off, 0.5)])],
-      };
-    },
-    lumiere: (mat) => lumiere(mat, { bead: 0.085, stone: 0.075, R: 1.1, rail: 0.03 }),
-  },
-  bangle: {
-    signature: (mat) => {
-      const bead = 0.068, R = 1.085, rail = 0.075;
-      return {
-        width: 2 * (rail + 0.018),
-        meshes: [
-          railMesh(bandGeo(1.06, 0.018), mat.metal, rail),
-          railMesh(bandGeo(1.06, 0.018), mat.metal, -rail),
-          instanced(sphereGeo(bead), mat.bead, circle(fit(R, bead, 1.04), R)),
-        ],
-      };
-    },
-    beads: (mat) => {
-      const bead = 0.08, R = 1 + bead;
-      return { width: 2 * bead, meshes: [instanced(sphereGeo(bead), mat.bead, circle(fit(R, bead, 1.02), R))] };
-    },
-    twin: (mat) => {
-      const bead = 0.05, R = 1 + bead, off = 0.046;
-      const n = fit(R, bead, 1.02);
-      return {
-        width: 2 * (off + bead),
-        meshes: [instanced(sphereGeo(bead), mat.bead, [...circle(n, R, off), ...circle(n, R, -off, 0.5)])],
-      };
-    },
-    lumiere: (mat) => lumiere(mat, { bead: 0.062, stone: 0.054, R: 1.07, rail: 0.02 }),
-  },
-};
+/**
+ * Builds the meshes for one design from its millimetre spec (converted to units of
+ * the inside radius). Beads sit in the seat, sunk by a quarter of their size, so they
+ * read as set into the band rather than glued on.
+ */
+function buildDesign(spec, mat) {
+  const u = 1 / spec.Ri;                  // mm → units
+  const hw = spec.W / 2;
+  const Rs = spec.Ri + spec.seat;
+  const channelOuter = hw - 2 * spec.rim; // inner edge of each rim
+  const sink = 0.75;
+  const meshes = [new THREE.Mesh(bandGeometry(spec), mat.metal)];
+  const beads = [];
+  let beadMm = 0;
 
-function railMesh(geometry, material, y) {
-  const m = new THREE.Mesh(geometry, material);
-  m.position.y = y;
-  return m;
-}
-
-/** Gold beads alternating with bezel-set stones, on a slim inner rail. */
-function lumiere(mat, { bead, stone, R, rail }) {
-  const pairs = Math.floor(fit(R, (bead + stone * 1.25) / 2, 1.04) / 2);
-  const beads = [], stones = [];
-  for (let k = 0; k < pairs * 2; k++) {
-    const angle = (k / (pairs * 2)) * Math.PI * 2;
-    (k % 2 ? stones : beads).push({ angle, radius: R, y: 0, orient: true });
+  if (spec.rows === 'edges') {
+    // Two rows filling the channel between the centre band and each rim, aligned bead for bead.
+    const inner = spec.band.half;
+    const r = ((channelOuter - inner) / 2) * 0.97;
+    const y = (inner + channelOuter) / 2;
+    const R = Rs + r * sink;
+    const n = fitCount(R, r);
+    beads.push(...beadRow(n, R * u, y * u, r * u), ...beadRow(n, R * u, -y * u, r * u));
+    beadMm = r;
+  } else if (spec.rows === 'single') {
+    const r = Math.min(spec.bead, channelOuter * 0.97);
+    const R = Rs + r * sink;
+    beads.push(...beadRow(fitCount(R, r), R * u, 0, r * u));
+    beadMm = r;
+  } else if (spec.rows === 'twin') {
+    // Offset rows nest between each other, so they can sit a little closer than one bead.
+    const r = spec.bead;
+    const y = Math.min(channelOuter - r, r * 1.05);
+    const R = Rs + r * sink;
+    const n = fitCount(R, r);
+    beads.push(...beadRow(n, R * u, y * u, r * u), ...beadRow(n, R * u, -y * u, r * u, 0.5));
+    beadMm = r;
+  } else if (spec.rows === 'lumiere') {
+    // Gold beads alternating with bezel-set stones, evenly spaced.
+    const r = spec.bead, sr = spec.stone;
+    const R = Rs + r * sink;
+    const pitch = r + sr * 1.24 + 0.12;   // bead radius + bezel radius + hairline gap
+    const pairs = Math.floor((2 * Math.PI * R) / pitch / 2);
+    const count = pairs * 2;
+    const stones = [];
+    for (let k = 0; k < count; k++) {
+      const angle = (k / count) * Math.PI * 2;
+      if (k % 2 === 0) beads.push({ angle, radius: R * u, y: 0, size: r * u });
+      else stones.push({ angle, radius: (Rs + sr * 0.9) * u, y: 0, size: sr * u, orient: true });
+    }
+    meshes.push(instanced(bezelGeo, mat.metal, stones));
+    meshes.push(instanced(stoneGeo, mat.stone, stones));
+    beadMm = r;
   }
-  const stoneItems = stones.map((s) => ({ ...s, radius: R + stone * 0.15 }));
-  return {
-    width: 2 * Math.max(bead, stone * 1.3),
-    meshes: [
-      new THREE.Mesh(bandGeo(1 + rail, rail), mat.metal),
-      instanced(sphereGeo(bead), mat.bead, beads),
-      instanced(bezelGeo(stone), mat.metal, stoneItems),
-      instanced(stoneGeo(stone), mat.stone, stoneItems),
-    ],
-  };
+
+  const beadMesh = instanced(BEAD_LODS[1], mat.bead, beads);
+  meshes.push(beadMesh);
+  return { width: spec.W * u, meshes, beadMesh, beadRadius: beadMm * u };
 }
 
 /**
@@ -223,11 +323,11 @@ function lumiere(mat, { bead, stone, R, rail }) {
  */
 export function createPiece(kind, style, metal = 'yellow') {
   const mat = {
-    metal: metalMaterial(metal, 0.14),
-    bead: metalMaterial(metal, 0.2),
+    metal: goldMaterial(metal, 0.07),
+    bead: goldMaterial(metal, 0.085),
     stone: stoneMaterial(),
   };
-  const { width, meshes } = RECIPES[kind][style](mat);
+  const { width, meshes, beadMesh, beadRadius } = buildDesign(SPECS[kind][style], mat);
   const group = new THREE.Group();
   meshes.forEach((m) => group.add(m));
   const all = Object.values(mat);
@@ -235,17 +335,22 @@ export function createPiece(kind, style, metal = 'yellow') {
   // Base colours, and an optional tint from the room's light (see fit.js).
   const base = { metal: new THREE.Color(METALS[metal].color), stone: mat.stone.color.clone() };
   let tint = [1, 1, 1];
+  const tintColour = new THREE.Color();
   const paint = () => {
-    mat.metal.color.copy(base.metal).multiply(new THREE.Color(...tint));
+    tintColour.setRGB(...tint);
+    mat.metal.color.copy(base.metal).multiply(tintColour);
     mat.bead.color.copy(mat.metal.color);
-    mat.stone.color.copy(base.stone).multiply(new THREE.Color(...tint));
+    mat.stone.color.copy(base.stone).multiply(tintColour);
   };
+  let lod = -1;
+  let maxLod = 3;
 
   return {
     group,
     width,
     kind,
     style,
+    beadRadius, // in units of the inside radius
     setMetal(key) {
       base.metal.set(METALS[key].color);
       paint();
@@ -257,6 +362,24 @@ export function createPiece(kind, style, metal = 'yellow') {
     setOpacity(a) {
       all.forEach((m) => { m.opacity = a; });
       group.visible = a > 0.001;
+    },
+    /** Caps detail for weaker devices (0–3). */
+    setMaxDetail(level) {
+      maxLod = level;
+      lod = -1;
+    },
+    /**
+     * Adapts the beads to their on-screen size (radius in CSS pixels): smoother
+     * spheres when large, and a touch of extra softness when tiny so their
+     * highlights don't sparkle and flicker from frame to frame.
+     */
+    setDetail(beadPx) {
+      const want = Math.min(maxLod, beadPx < 2 ? 0 : beadPx < 5 ? 1 : beadPx < 12 ? 2 : 3);
+      if (want !== lod) {
+        lod = want;
+        beadMesh.geometry = BEAD_LODS[want];
+      }
+      mat.bead.roughness = 0.085 + THREE.MathUtils.clamp(0.16 / Math.max(beadPx, 0.5) - 0.02, 0, 0.16);
     },
     dispose() {
       all.forEach((m) => m.dispose());
@@ -281,31 +404,40 @@ export function stackOffsets(widths, gap) {
 }
 
 /**
- * Studio lighting for polished metal: Three.js RoomEnvironment through PMREM, plus
- * tall softbox strips and dark cards (as in jewellery photography) so the gold shows
- * crisp highlights and defined edges instead of looking flat.
+ * A jewellery photo studio, rendered in high dynamic range into a reflection map.
+ * The base is Three.js's RoomEnvironment. On top: large softboxes (broad, flowing
+ * reflections on the band), small very bright "kicker" lamps (the crisp glint on each
+ * bead) and black flags (defined dark edges), as a jewellery photographer would set up.
+ * @param size reflection resolution per cube face (512 = sharp, 256 for weaker devices)
  */
-export async function makeEnvironment(renderer) {
+export async function makeEnvironment(renderer, { size = 512 } = {}) {
   const { RoomEnvironment } = await import('../vendor/three/addons/RoomEnvironment.js');
   const studio = new RoomEnvironment();
 
-  const card = (brightness, w, h, x, y, z) => {
+  const emitter = (brightness, geometry, x, y, z, colour = [1, 0.985, 0.955]) => {
     const m = new THREE.Mesh(
-      new THREE.PlaneGeometry(w, h),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color().setScalar(brightness), side: THREE.DoubleSide }),
+      geometry,
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(...colour).multiplyScalar(brightness), side: THREE.DoubleSide }),
     );
     m.position.set(x, y, z);
     m.lookAt(0, 0, 0);
     studio.add(m);
   };
-  card(9, 1.4, 12, -7, 2, 3);     // left softbox strip
-  card(7, 1.4, 12, 7, 2, -1);     // right softbox strip
-  card(12, 6, 1.2, 0, 9, 2);      // overhead strip
-  card(0.02, 3, 8, -3.5, 0, 7);   // dark card front-left (defines edges)
-  card(0.02, 3, 8, 4, -1, 6.5);   // dark card front-right
+  const box = (w, h) => new THREE.PlaneGeometry(w, h);
+  const dot = (r) => new THREE.CircleGeometry(r, 24);
+
+  emitter(10, box(3.2, 7), -7.5, 3, 5);   // key softbox, front left
+  emitter(7, box(2.2, 8), 8, 1.5, 3);     // fill strip, right
+  emitter(14, box(7, 1.4), 0, 9.5, 3);    // overhead strip
+  emitter(4, box(10, 2), 0, -2, 10);      // low front fill (lights the front of the band)
+  emitter(70, dot(0.32), -3.5, 6.5, 8);   // kicker lamps: one bright point each,
+  emitter(55, dot(0.26), 4.5, 5, 8.5);    //   seen as a crisp glint on every bead
+  emitter(40, dot(0.22), 1, 8, -6);
+  emitter(0.015, box(3.5, 9), -4, 0, 7.5, [1, 1, 1]); // black flags for contrast
+  emitter(0.015, box(3, 9), 5, -1, 7, [1, 1, 1]);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const env = pmrem.fromScene(studio, 0.02).texture;
+  const env = pmrem.fromScene(studio, 0.015, 0.1, 100, { size }).texture;
   pmrem.dispose();
   return env;
 }

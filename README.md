@@ -10,6 +10,15 @@ It was built for the Meridian Digital Team's "Perlée en lumière" campaign prop
 - Rendering: Three.js 0.187.0 with an orthographic camera aligned to the cover-fitted video, PBR gold lit by `RoomEnvironment`, and depth-only occluders that hide the back of each band.
 - Privacy: everything runs on the phone. There are no analytics and no cookies, and the page makes no requests to other sites. All libraries, the model and the fonts are hosted in this repo. The camera stops when you leave the try-on or hide the tab.
 
+## Jewellery rendering
+
+- **Model:** each band is lathe-turned from a millimetre cross-section, with fine rounded rims, bead seats, a gently domed centre band, softened edges and a comfort-fit inside. It's scaled so the inside diameter matches the measured finger (reference ring: Ø17.3 mm inside, Signature 4.0 mm wide, beads Ø0.84 mm). Beads are identical geodesic spheres on exact circles, with no seam or pole. Their detail rises with on-screen size, so no facets show up close and tiny beads stay cheap.
+- **Gold:** physically based metal (metalness 1, roughness 0.07 to 0.085, clearcoat), with warm 18k tones tuned for ACES filmic tone mapping in sRGB.
+- **Light:** a procedural HDR jewellery studio (softboxes, bright kicker lamps for a glint on every bead, black flags for defined edges) rendered into a 512-pixel reflection map. Reflections turn with the hand and with its position in the frame, the way a real lens sees them.
+- **Glow:** only the brightest glints get a fine halo. The jewellery is rendered alone in HDR, thresholded, blurred and added back softly.
+- **Fit:** the occluder (a tapered finger shape) fills the ring exactly where it's worn, a soft contact shadow sits where the band meets the skin, ring size has its own smoothing, and the ring holds steady through tracking blinks of up to 160 ms.
+- **Quality tiers:** full (2× resolution, glow), lighter (1.5×) and lightest (1×, simpler beads). It steps down quietly if the frame rate falls below about 22 fps. `?quality=high|medium|low` pins a tier for testing.
+
 ## Tracking engine
 
 - **Frame-synced video:** the camera frame is drawn in the same WebGL canvas as the jewellery, inside a `requestVideoFrameCallback` loop, so the ring can't lag or slide off the finger. On slow devices (detection > 45 ms) it falls back to the live `<video>`.
