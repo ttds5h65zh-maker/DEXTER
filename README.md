@@ -13,10 +13,12 @@ It was built for the Meridian Digital Team's "Perlée en lumière" campaign prop
 ## Jewellery rendering
 
 - **Model:** each band is lathe-turned from a millimetre cross-section, with fine rounded rims, bead seats, a gently domed centre band, softened edges and a comfort-fit inside. It's scaled so the inside diameter matches the measured finger (reference ring: Ø17.3 mm inside, Signature 4.0 mm wide, beads Ø0.84 mm). Beads are identical geodesic spheres on exact circles, with no seam or pole. Their detail rises with on-screen size, so no facets show up close and tiny beads stay cheap.
-- **Gold:** physically based metal (metalness 1, roughness 0.07 to 0.085, clearcoat), with warm 18k tones tuned for ACES filmic tone mapping in sRGB.
-- **Light:** a procedural HDR jewellery studio (softboxes, bright kicker lamps for a glint on every bead, black flags for defined edges) rendered into a 512-pixel reflection map. Reflections turn with the hand and with its position in the frame, the way a real lens sees them.
+- **Gold:** bare polished metal (metalness 1, roughness 0.035 band / 0.045 beads, no clearcoat, which tested no better). Warm 18k yellow, rose and white tones were chosen side by side under **Neutral** tone mapping (built for accurate product colour). ACES was warmer but drifted towards bronze.
+- **Light:** the reflection map is a real photo studio, *Studio Small 03* by [Poly Haven](https://polyhaven.com/a/studio_small_03) (CC0, 1k HDR, 1.7 MB, in `env/`). It's drawn with a gentle warm "bounce card" lift and three tiny bright lamps for a glint on every bead, and rendered at 512 px per face (a 1k panorama alone would give only 256). It downloads in the background after the hand model. Until it arrives, a built-in studio is used and then swapped out.
+- Reflections turn with the hand and with its position in the frame, the way a real lens sees them.
 - **Glow:** only the brightest glints get a fine halo. The jewellery is rendered alone in HDR, thresholded, blurred and added back softly.
-- **Fit:** the occluder (a tapered finger shape) fills the ring exactly where it's worn, a soft contact shadow sits where the band meets the skin, ring size has its own smoothing, and the ring holds steady through tracking blinks of up to 160 ms.
+- **Fit:** the occluder is a tapered finger shape that, where a ring is worn, fills it and bulges 5% against the band as soft skin does. Below that is a soft contact shadow. Ring size has its own smoothing.
+- **Tracking drops:** the jewellery holds still for 0.25 s, then fades out over 0.35 s. If the hand returns, it fades back in from wherever it had got to.
 - **Quality tiers:** full (2× resolution, glow), lighter (1.5×) and lightest (1×, simpler beads). It steps down quietly if the frame rate falls below about 22 fps. `?quality=high|medium|low` pins a tier for testing.
 
 ## Tracking engine
@@ -73,6 +75,7 @@ js/browse.js           "Browse without camera" product-shot turntable
 vendor/                three.js (MIT), MediaPipe tasks-vision + WASM (Apache-2.0)
 models/                hand_landmarker.task (Apache-2.0, Google MediaPipe)
 fonts/                 Cormorant Garamond, Jost (SIL Open Font License)
+env/                   studio_small_03_1k.hdr: Poly Haven studio HDR (CC0)
 qr/                    qr.png / qr.svg (ivory), qr-slide.png / qr-slide.svg (transparent, headline, no link)
 tools/make_qr.py       regenerates the plain QR code for a given URL
 tools/make_qr_slide.py regenerates the transparent slide version (needs fonttools + two TTF fonts)

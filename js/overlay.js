@@ -15,7 +15,7 @@
 //  • LIGHT_MATCH: the gold dims and warms with the room.
 
 import * as THREE from 'three';
-import { createPiece, makeEnvironment, metalAt, stackOffsets, setBandQuality } from './jewellery.js';
+import { createPiece, attachEnvironment, metalAt, stackOffsets, setBandQuality } from './jewellery.js';
 import { LandmarkSmoother, OneEuroFilter } from './oneEuro.js';
 import { FingerFitter } from './fit.js';
 
@@ -40,6 +40,9 @@ export const TUNING = {
   CONTACT_SHADOW: 0.32,     // soft shadow where each ring meets the finger (0 = off)
   SHADOW_SPREAD: 2.1,       // shadow width ÷ ring width
   FINGER_TAPER: 0.92,       // occluder radius at the first joint ÷ at the knuckle (fingers taper)
+  FINGER_FILL: 1.05,        // where a ring is worn, the (soft) finger fills it and bulges very slightly
+                            // against the band: occluder radius ÷ ring's inside radius. Stays below
+                            // every design's bead seat (≥ 1.08), so it never shows through the band.
   Z_SCALE: 1.0,             // how much MediaPipe depth (z) places pieces towards the camera
   HAND_LENGTH_TO_SCALE: 0.68, // wrist→middle knuckle length × this ≈ knuckle width (used when the hand is edge-on)
 
@@ -51,11 +54,12 @@ export const TUNING = {
   WRIST_HALF_DEPTH: 0.30,
 
   FADE_MS: 380,             // fade-in time when the hand (re)appears
-  HOLD_MS: 160,             // hold the jewellery steady through brief tracking blinks
+  HOLD_MS: 250,             // tracking drops: hold the jewellery still this long…
+  FADE_OUT_MS: 350,         // …then fade it out softly (never a blink)
   SCALE_SMOOTH: [1.0, 2.0], // One Euro on ring size [min cutoff Hz, beta]: no size jumps
 
   // ---- Look ----
-  EXPOSURE: 1.1,            // ACES filmic tone mapping exposure
+  EXPOSURE: 1.45,           // Neutral tone mapping exposure (chosen side by side vs ACES)
   ENV_INTENSITY: 1.0,       // studio reflection strength
   GLOW: 0.14,               // soft glow on the brightest glints only (0 = off)
   GLOW_THRESHOLD: 8,        // HDR brightness a reflection needs before it glows
@@ -78,7 +82,7 @@ export const TUNING = {
 export function useClassic() {
   Object.assign(TUNING, {
     SYNC_VIDEO: false, AUTO_FIT: false, WORLD_TILT: false, LIGHT_MATCH: false,
-    SMOOTH_PER_HAND: false, SMOOTH_MIN_CUTOFF: 1.6, SMOOTH_BETA: 0.006, HOLD_MS: 0,
+    SMOOTH_PER_HAND: false, SMOOTH_MIN_CUTOFF: 1.6, SMOOTH_BETA: 0.006, HOLD_MS: 0, FADE_OUT_MS: 0,
   });
 }
 
@@ -164,7 +168,8 @@ export class Overlay {
     this.canvas = canvas;
     this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0x000000, 0);
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    // Neutral tone mapping: built for accurate product colour.
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = TUNING.EXPOSURE;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.tier = 2;
@@ -184,6 +189,8 @@ export class Overlay {
     this.handVisible = false;
     this.lastMs = performance.now();
     this.envIntensity = TUNING.ENV_INTENSITY;
+    this.envGain = 1;
+    this.lightIntensity = 1;
     this.tint = [1, 1, 1];
     this.sync = false;
     this.lastHandMs = -Infinity;
@@ -219,8 +226,13 @@ export class Overlay {
   }
 
   async init() {
-    this.scene.environment = await makeEnvironment(this.renderer, { size: TIERS[this.tier].envSize });
-    this.scene.environmentIntensity = this.envIntensity;
+    await attachEnvironment(this.renderer, TIERS[this.tier].envSize, (env) => {
+      const old = this.scene.environment;
+      this.scene.environment = env;
+      this.envGain = env.userData.gain ?? 1;
+      this.scene.environmentIntensity = this.envIntensity * this.envGain * this.lightIntensity;
+      if (old && old !== env) old.dispose();
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -535,9 +547,23 @@ export class Overlay {
     this.watchPerformance(dt, nowMs);
 
     if (!hand) {
-      // A blink of a few frames: hold the jewellery exactly where it was.
-      if (this.handVisible && nowMs - this.lastHandMs < TUNING.HOLD_MS) return;
-      // Really gone: hide everything at once and start fresh next time.
+      if (this.handVisible) {
+        const since = nowMs - this.lastHandMs;
+        // A brief drop: hold the jewellery exactly where it was.
+        if (since < TUNING.HOLD_MS) return;
+        // Longer: fade it out softly in place. If the hand comes back meanwhile, it
+        // fades back in from wherever it had got to.
+        if (TUNING.FADE_OUT_MS > 0) {
+          let visible = false;
+          for (const p of this.allPieces()) {
+            p.alpha = Math.max(0, p.alpha - dt / TUNING.FADE_OUT_MS);
+            p.setOpacity(easeOut(p.alpha));
+            visible = visible || p.alpha > 0;
+          }
+          if (visible) return;
+        }
+      }
+      // Gone: clear everything and start fresh next time.
       if (this.handVisible) {
         this.smoother.reset();
         this.worldSmoother.reset();
@@ -668,7 +694,7 @@ export class Overlay {
       const along = (TUNING.RING_POSITION - a) / (b - a);          // ring's place on the cylinder, 0..1
       const taperAtRing = 1 + (TUNING.FINGER_TAPER - 1) * along;
       const r = wanted
-        ? (ringScale * 0.993) / taperAtRing                         // = inside of the ring, at the ring
+        ? (ringScale * TUNING.FINGER_FILL) / taperAtRing             // the finger fills the ring, at the ring
         : fingerR * TUNING.FINGER_OCCLUDER_FIT;
       occluder.scale.set(r, Math.max(segLen * (b - a), 1), r);
     }
@@ -701,7 +727,8 @@ export class Overlay {
   applyLight() {
     if (!TUNING.LIGHT_MATCH || !this.fitter.light.ready) return;
     const { intensity, tint } = this.fitter.light;
-    this.scene.environmentIntensity = this.envIntensity * intensity;
+    this.lightIntensity = intensity;
+    this.scene.environmentIntensity = this.envIntensity * this.envGain * intensity;
     if (tint.some((c, i) => Math.abs(c - this.tint[i]) > 0.004)) {
       this.tint = [...tint];
       this.allPieces().forEach((p) => p.setTint(this.tint));

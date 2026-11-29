@@ -22,9 +22,10 @@
 
 import * as THREE from 'three';
 
-// Metal colours (sRGB) chosen to read as warm 18k golds under ACES filmic tone mapping.
+// Metal colours (sRGB), chosen side by side under Neutral tone mapping (built for
+// accurate product colour) in the studio below: warm 18k yellow, rose, and white gold.
 export const METALS = {
-  yellow: { label: 'Yellow gold', short: 'Yellow', color: '#EFB65A' },
+  yellow: { label: 'Yellow gold', short: 'Yellow', color: '#F2BA66' },
   rose:   { label: 'Rose gold',   short: 'Rose',   color: '#EDA889' },
   white:  { label: 'White gold',  short: 'White',  color: '#E9E8E4' },
   mix:    { label: 'Mixed golds', short: 'Mix',    color: null },
@@ -189,14 +190,29 @@ const bezelGeo = cached('bezel', () => new THREE.LatheGeometry(roundCorners([
 // ---------------------------------------------------------------------------
 // Materials
 // ---------------------------------------------------------------------------
-/** Mirror-polished 18k gold: fully metallic, very low roughness, clear-coated. */
+/**
+ * Polish. Polished gold is bare metal, so there is no clearcoat by default; low
+ * roughness plus a sharp 512 px reflection map gives the mirror finish.
+ */
+export const LOOK = {
+  bandRoughness: 0.035,
+  beadRoughness: 0.045,
+  clearcoat: 0,
+  // The studio is mostly dark grey; jewellery photographers add warm bounce cards so
+  // the gold's shadows read warm brown rather than olive. LIFT adds that bounce light.
+  studioGain: 1.0,
+  studioLift: 0.16,
+  studioWarmth: [1.0, 0.92, 0.8],
+};
+
+/** Mirror-polished 18k gold: fully metallic, very low roughness. */
 function goldMaterial(metal, roughness) {
   return new THREE.MeshPhysicalMaterial({
     color: METALS[metal].color,
     metalness: 1,
     roughness,
-    clearcoat: 0.55,
-    clearcoatRoughness: 0.04,
+    clearcoat: LOOK.clearcoat,
+    clearcoatRoughness: 0.03,
     // Transparent only so pieces can fade in; depthWrite keeps occlusion correct.
     transparent: true,
     depthWrite: true,
@@ -323,8 +339,8 @@ function buildDesign(spec, mat) {
  */
 export function createPiece(kind, style, metal = 'yellow') {
   const mat = {
-    metal: goldMaterial(metal, 0.07),
-    bead: goldMaterial(metal, 0.085),
+    metal: goldMaterial(metal, LOOK.bandRoughness),
+    bead: goldMaterial(metal, LOOK.beadRoughness),
     stone: stoneMaterial(),
   };
   const { width, meshes, beadMesh, beadRadius } = buildDesign(SPECS[kind][style], mat);
@@ -379,7 +395,7 @@ export function createPiece(kind, style, metal = 'yellow') {
         lod = want;
         beadMesh.geometry = BEAD_LODS[want];
       }
-      mat.bead.roughness = 0.085 + THREE.MathUtils.clamp(0.16 / Math.max(beadPx, 0.5) - 0.02, 0, 0.16);
+      mat.bead.roughness = LOOK.beadRoughness + THREE.MathUtils.clamp(0.16 / Math.max(beadPx, 0.5) - 0.02, 0, 0.16);
     },
     dispose() {
       all.forEach((m) => m.dispose());
@@ -403,41 +419,124 @@ export function stackOffsets(widths, gap) {
   return { offsets, total };
 }
 
+// ---------------------------------------------------------------------------
+// Studio lighting
+// ---------------------------------------------------------------------------
+// A real photo studio: "Studio Small 03" by Poly Haven (CC0), 1k HDR (1.7 MB), served
+// from this site. It is fetched in the background (see loadStudio) so it never slows
+// the landing screen. If it can't load, a built-in studio is used instead.
+const STUDIO_HDR = new URL('../env/studio_small_03_1k.hdr', import.meta.url).href;
+let studioHdr = null;
+
+/** Starts loading the studio HDR (once). Resolves to a texture, or null if unavailable. */
+export function loadStudio() {
+  if (!studioHdr) {
+    studioHdr = import('../vendor/three/addons/HDRLoader.js')
+      .then(({ HDRLoader }) => new HDRLoader().setDataType(THREE.HalfFloatType).loadAsync(STUDIO_HDR))
+      .then((tex) => { studioLoaded = true; return tex; })
+      .catch((err) => {
+        console.warn('[Perlée] studio HDR unavailable, using the built-in studio', err);
+        studioHdr = null;
+        return null;
+      });
+  }
+  return studioHdr;
+}
+
 /**
- * A jewellery photo studio, rendered in high dynamic range into a reflection map.
- * The base is Three.js's RoomEnvironment. On top: large softboxes (broad, flowing
- * reflections on the band), small very bright "kicker" lamps (the crisp glint on each
- * bead) and black flags (defined dark edges), as a jewellery photographer would set up.
- * @param size reflection resolution per cube face (512 = sharp, 256 for weaker devices)
+ * The reflection map. The studio panorama is drawn on the inside of a large sphere,
+ * plus three tiny, very bright lamps that give every bead its own crisp glint, and the
+ * whole scene is rendered in high dynamic range at `size` px per cube face. (A 1k
+ * panorama on its own would only give a 256 px map; this keeps reflections sharp.)
+ * @param size 512 = sharp (default); 256 for the lightest quality tier
  */
-export async function makeEnvironment(renderer, { size = 512 } = {}) {
-  const { RoomEnvironment } = await import('../vendor/three/addons/RoomEnvironment.js');
-  const studio = new RoomEnvironment();
+export async function makeEnvironment(renderer, { size = 512, hdr = true, kickers = true } = {}) {
+  const panorama = hdr ? await loadStudio() : null;
+  const studio = new THREE.Scene();
 
-  const emitter = (brightness, geometry, x, y, z, colour = [1, 0.985, 0.955]) => {
-    const m = new THREE.Mesh(
-      geometry,
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(...colour).multiplyScalar(brightness), side: THREE.DoubleSide }),
+  if (panorama) {
+    // The panorama, with warm bounce light lifting its darkest areas (see LOOK).
+    const warmth = new THREE.Vector3(...LOOK.studioWarmth);
+    const sphere = new THREE.Mesh(
+      new THREE.SphereGeometry(50, 96, 48),
+      new THREE.ShaderMaterial({
+        uniforms: {
+          tMap: { value: panorama },
+          uGain: { value: LOOK.studioGain },
+          uLift: { value: LOOK.studioLift },
+          uWarm: { value: warmth },
+        },
+        vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader: `uniform sampler2D tMap; uniform float uGain; uniform float uLift; uniform vec3 uWarm; varying vec2 vUv;
+          void main() { vec3 c = texture2D(tMap, vUv).rgb; gl_FragColor = vec4(c * uGain + uLift * uWarm, 1.0); }`,
+        side: THREE.BackSide,
+        depthWrite: false,
+      }),
     );
-    m.position.set(x, y, z);
-    m.lookAt(0, 0, 0);
-    studio.add(m);
-  };
-  const box = (w, h) => new THREE.PlaneGeometry(w, h);
-  const dot = (r) => new THREE.CircleGeometry(r, 24);
+    // Mirror along Z so the panorama sits exactly as in Three.js's standard
+    // equirectangular mapping (checked against it with a chrome ball).
+    sphere.scale.z = -1;
+    studio.add(sphere);
+  } else {
+    const { RoomEnvironment } = await import('../vendor/three/addons/RoomEnvironment.js');
+    studio.add(new RoomEnvironment());
+    addSoftboxes(studio);
+  }
 
-  emitter(10, box(3.2, 7), -7.5, 3, 5);   // key softbox, front left
-  emitter(7, box(2.2, 8), 8, 1.5, 3);     // fill strip, right
-  emitter(14, box(7, 1.4), 0, 9.5, 3);    // overhead strip
-  emitter(4, box(10, 2), 0, -2, 10);      // low front fill (lights the front of the band)
-  emitter(70, dot(0.32), -3.5, 6.5, 8);   // kicker lamps: one bright point each,
-  emitter(55, dot(0.26), 4.5, 5, 8.5);    //   seen as a crisp glint on every bead
-  emitter(40, dot(0.22), 1, 8, -6);
-  emitter(0.015, box(3.5, 9), -4, 0, 7.5, [1, 1, 1]); // black flags for contrast
-  emitter(0.015, box(3, 9), 5, -1, 7, [1, 1, 1]);
+  // Kicker lamps: one bright point each, seen as a crisp glint on every bead.
+  if (kickers) addKickers(studio);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const env = pmrem.fromScene(studio, 0.015, 0.1, 100, { size }).texture;
+  const env = pmrem.fromScene(studio, 0, 0.1, 100, { size }).texture;
   pmrem.dispose();
+  // The built-in studio is brighter than the photographed one: tone it down to match.
+  env.userData.gain = panorama ? 1 : 0.75;
   return env;
+}
+
+/** True once the studio HDR has loaded (so no quick fallback is needed). */
+let studioLoaded = false;
+export const studioReady = () => studioLoaded;
+
+/**
+ * Sets a scene's reflections right away and keeps them up to date: if the studio HDR
+ * is still downloading, the built-in studio is used for those few seconds, then
+ * swapped for the real one. `apply(env)` is called with each new map.
+ */
+export async function attachEnvironment(renderer, size, apply) {
+  if (!studioLoaded) {
+    apply(await makeEnvironment(renderer, { size, hdr: false }));
+    loadStudio().then(async (pano) => {
+      if (pano) apply(await makeEnvironment(renderer, { size }));
+    });
+    return;
+  }
+  apply(await makeEnvironment(renderer, { size }));
+}
+
+function addKickers(studio) {
+  addEmitter(studio, 60, new THREE.CircleGeometry(0.3, 24), -3.5, 6.5, 8);
+  addEmitter(studio, 45, new THREE.CircleGeometry(0.24, 24), 4.5, 5, 8.5);
+  addEmitter(studio, 30, new THREE.CircleGeometry(0.2, 24), 1, 8, -6);
+}
+
+function addEmitter(scene, brightness, geometry, x, y, z, colour = [1, 0.985, 0.955]) {
+  const m = new THREE.Mesh(
+    geometry,
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(...colour).multiplyScalar(brightness), side: THREE.DoubleSide, toneMapped: false }),
+  );
+  m.position.set(x, y, z);
+  m.lookAt(0, 0, 0);
+  scene.add(m);
+}
+
+/** Built-in fallback studio: crisp softboxes and black flags, as a jewellery photographer would set up. */
+function addSoftboxes(scene) {
+  const box = (w, h) => new THREE.PlaneGeometry(w, h);
+  addEmitter(scene, 10, box(3.2, 7), -7.5, 3, 5);   // key softbox, front left
+  addEmitter(scene, 7, box(2.2, 8), 8, 1.5, 3);     // fill strip, right
+  addEmitter(scene, 14, box(7, 1.4), 0, 9.5, 3);    // overhead strip
+  addEmitter(scene, 4, box(10, 2), 0, -2, 10);      // low front fill
+  addEmitter(scene, 0.015, box(3.5, 9), -4, 0, 7.5, [1, 1, 1]); // black flags for contrast
+  addEmitter(scene, 0.015, box(3, 9), 5, -1, 7, [1, 1, 1]);
 }

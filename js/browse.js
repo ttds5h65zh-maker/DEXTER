@@ -3,7 +3,7 @@
 // floor shadow. Drag to spin them.
 
 import * as THREE from 'three';
-import { createPiece, makeEnvironment, metalAt, stackOffsets } from './jewellery.js';
+import { createPiece, attachEnvironment, metalAt, stackOffsets } from './jewellery.js';
 
 const RING_SCALE = 0.62;   // rings shown a little larger than life next to the bangles
 const RING_TILT = 1.0;     // radians: tilt so we see the bead rows and the opening
@@ -31,8 +31,9 @@ export class BrowseViewer {
     this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.1;
+    // Neutral tone mapping: built for accurate product colour.
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.45;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
@@ -62,9 +63,13 @@ export class BrowseViewer {
     this.look = { styles: [], metal: '' };
     this.spin = 0;
     this.running = false;
-    this.ready = makeEnvironment(this.renderer, { size: 512 }).then((env) => {
+    // Shows at once with the built-in studio if the HDR is still downloading, then
+    // swaps in the photographed studio as soon as it arrives.
+    this.ready = attachEnvironment(this.renderer, 512, (env) => {
+      const old = this.scene.environment;
       this.scene.environment = env;
-      this.scene.environmentIntensity = 1.1;
+      this.scene.environmentIntensity = env.userData.gain ?? 1;
+      if (old && old !== env) old.dispose();
     });
     this.bindDrag();
     this.setLook({ styles: ['signature'], metal: 'yellow' });

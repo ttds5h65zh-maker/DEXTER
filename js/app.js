@@ -652,7 +652,12 @@ history.replaceState(null, '');
 if (IN_APP) $('#inapp-banner').hidden = false;
 
 const warmUp = () => {
-  loadTracker().then(() => { trackerReady = true; }).catch((e) => console.warn('[Perlée] preload failed', e));
+  loadTracker()
+    .then(() => { trackerReady = true; })
+    .catch((e) => console.warn('[Perlée] preload failed', e))
+    // Then the studio lighting (1.7 MB), so it is ready by the time the jewellery appears.
+    .then(() => import('./jewellery.js'))
+    .then((m) => m.loadStudio());
 };
 if ('requestIdleCallback' in window) requestIdleCallback(warmUp, { timeout: 1200 });
 else setTimeout(warmUp, 400);
