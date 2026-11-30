@@ -62,6 +62,8 @@ export class BrowseViewer {
 
     this.look = { styles: [], metal: '' };
     this.spin = 0;
+    this.spinBoost = 0;
+    this.reduced = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     this.running = false;
     // Shows at once with the built-in studio if the HDR is still downloading, then
     // swaps in the photographed studio as soon as it arrives.
@@ -91,15 +93,27 @@ export class BrowseViewer {
   /** Shows the given designs (up to 3) in the given metal ('mix' alternates golds). */
   setLook({ styles, metal }) {
     if (styles.join() === this.look.styles.join() && metal === this.look.metal) return;
+    const sameDesigns = styles.join() === this.look.styles.join();
+    const simpleMetal = metal !== 'mix' && this.look.metal !== 'mix';
+    const first = !this.look.styles.length;
     this.look = { styles: [...styles], metal };
+    this.sweepStart = performance.now(); // a highlight glides across the gold
+    if (sameDesigns && simpleMetal) {
+      // Only the metal changed: blend the colour smoothly, keep the pieces.
+      [...this.rings.pieces, ...this.bangles.pieces].forEach((p) => p.setMetal(metal));
+      return;
+    }
     this.fill(this.rings, 'ring', 0.03);
     this.fill(this.bangles, 'bangle', 0.02);
+    if (!first) this.spinBoost = 2.4; // a short, graceful extra turn to present the new pieces
     this.w = 0; // force a re-layout
   }
 
   fill(s, kind, gap) {
     s.pieces.forEach((p) => { s.holder.remove(p.group); p.dispose(); });
     s.pieces = this.look.styles.map((style, i) => createPiece(kind, style, metalAt(this.look.metal, i)));
+    // New pieces fade and scale in, one after another (see tick).
+    s.pieces.forEach((p, i) => { p.appear = -0.12 * i; p.setOpacity(0); });
     const { offsets } = stackOffsets(s.pieces.map((p) => p.width), gap);
     s.pieces.forEach((p, i) => {
       p.group.position.y = offsets[i];
@@ -152,9 +166,22 @@ export class BrowseViewer {
       const dt = Math.min((now - last) / 1000, 0.05);
       last = now;
       this.layout();
-      this.spin += dt * 0.35; // slow, calm rotation
+      this.spin += dt * (0.35 + (this.spinBoost || 0)); // slow, calm rotation (+ a brief flourish)
+      this.spinBoost = (this.spinBoost || 0) * Math.exp(-dt * 2.2);
       this.bangles.pivot.rotation.y = this.spin;
       this.rings.pivot.rotation.y = -this.spin * 1.2 + 0.6;
+      for (const p of [...this.rings.pieces, ...this.bangles.pieces]) {
+        p.tick(dt * 1000); // metal blends
+        if (p.appear < 1) {
+          p.appear = Math.min(1, p.appear + dt / 0.7);
+          const e = 1 - Math.pow(1 - Math.max(0, p.appear), 3);
+          p.setOpacity(e);
+          p.group.scale.setScalar(0.9 + 0.1 * e);
+        }
+      }
+      // Highlight sweep after any change: the studio turns a little and eases back.
+      const st = (now - (this.sweepStart ?? -Infinity)) / 1100;
+      this.scene.environmentRotation.y = st < 1 ? (this.reduced ? 0.3 : 0.9) * Math.pow(1 - st, 3) : 0;
       this.renderer.render(this.scene, this.camera);
     };
     requestAnimationFrame(tick);

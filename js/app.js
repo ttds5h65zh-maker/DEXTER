@@ -50,6 +50,7 @@ const IS_MOBILE = /Android|iPhone|iPad|iPod/i.test(UA) || (navigator.maxTouchPoi
 function show(screen, { push = true } = {}) {
   if (state.screen === screen) return;
   document.querySelectorAll('.screen').forEach((el) => el.classList.toggle('is-active', el.id === screen));
+  playEntrance(screen);
   const prev = state.screen;
   state.screen = screen;
 
@@ -63,6 +64,14 @@ function show(screen, { push = true } = {}) {
 }
 
 window.addEventListener('popstate', () => show('landing', { push: false }));
+
+/** Replays a screen's entrance animations (see .is-entering in the CSS). */
+function playEntrance(id) {
+  document.querySelectorAll('.screen.is-entering').forEach((el) => el.classList.remove('is-entering'));
+  const el = document.getElementById(id);
+  void el.offsetWidth; // restart the CSS animations
+  el.classList.add('is-entering');
+}
 
 function goHome() {
   if (history.state && history.state.screen) history.back();
@@ -516,7 +525,13 @@ function describeLook(l) {
 function syncHeart() {
   const saved = shortlist.some((l) => lookKey(l) === lookKey(currentLook()));
   document.querySelectorAll('.heart-btn').forEach((b) => b.setAttribute('aria-pressed', String(saved)));
-  document.querySelectorAll('[data-count]').forEach((el) => { el.textContent = shortlist.length; });
+  document.querySelectorAll('[data-count]').forEach((el) => {
+    if (el.textContent === String(shortlist.length)) return;
+    el.textContent = shortlist.length;
+    el.classList.remove('bump');
+    void el.offsetWidth; // restart the bump
+    el.classList.add('bump');
+  });
 }
 
 function toggleLook(btn) {
@@ -531,8 +546,22 @@ function toggleLook(btn) {
     btn.classList.remove('pop');
     void btn.offsetWidth; // restart the little "pop" animation
     btn.classList.add('pop');
+    burst(btn);
   }
   syncHeart();
+}
+
+/** A small burst of gold beads from the heart when a look is saved. */
+function burst(btn) {
+  const b = document.createElement('span');
+  b.className = 'burst';
+  for (let i = 0; i < 8; i++) {
+    const dot = document.createElement('i');
+    dot.style.setProperty('--a', `${i * 45 + 22}deg`);
+    b.appendChild(dot);
+  }
+  btn.appendChild(b);
+  setTimeout(() => b.remove(), 800);
 }
 
 function renderShortlist() {
@@ -547,6 +576,7 @@ function renderShortlist() {
     li.querySelector('.look-name').textContent = name;
     li.querySelector('.look-detail').textContent = detail;
     li.querySelector('.look-remove').dataset.key = lookKey(look);
+    li.style.setProperty('--i', list.children.length); // rows rise in one after another
     list.appendChild(li);
   }
   $('#shortlist-empty').hidden = shortlist.length > 0;
@@ -646,6 +676,7 @@ $('#flip-btn').addEventListener('click', async () => {
 // Boot: show the landing screen at once, then warm up the model in the background.
 // ---------------------------------------------------------------------------
 buildSwatches();
+playEntrance('landing');
 buildDesigns();
 syncControls();
 history.replaceState(null, '');

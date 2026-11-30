@@ -65,6 +65,13 @@ export const TUNING = {
   GLOW_THRESHOLD: 8,        // HDR brightness a reflection needs before it glows
   REFLECTION_PARALLAX: 1,   // moving the hand across the frame turns reflections, as with a real lens
 
+  // ---- Animations ----
+  SLIDE_MS: 650,            // a ring added while the hand is in view slides onto the finger…
+  SLIDE_DISTANCE: 0.45,     // …from this far towards the fingertip (in knuckle→joint lengths)
+  BANGLE_SLIDE: 0.3,        // bangles slide down over the hand onto the wrist (in hand lengths)
+  SWEEP_MS: 1100,           // when jewellery appears, a highlight sweeps across the gold…
+  SWEEP_ANGLE: 0.9,         // …by turning the studio reflections this far (radians) and back
+
   // ---- Advanced mode (see top of file); `?classic` restores the previous behaviour ----
   SYNC_VIDEO: true,
   AUTO_FIT: true,
@@ -201,6 +208,12 @@ export class Overlay {
     }
 
     this.selection = { piece: 'ring', fingers: new Set(['ring']), styles: ['signature'], metal: 'yellow' };
+    this.handAppearedAt = -Infinity;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      TUNING.SLIDE_DISTANCE = 0;
+      TUNING.BANGLE_SLIDE = 0;
+      TUNING.SWEEP_ANGLE = 0.3;
+    }
 
     // --- Invisible "depth only" material: writes depth, draws no colour. -----
     // Anything of the jewellery behind these shapes (the back of a band, the far
@@ -545,6 +558,7 @@ export class Overlay {
     const t = nowMs / 1000;
 
     this.watchPerformance(dt, nowMs);
+    for (const p of this.allPieces()) p.tick(dt); // metal blends
 
     if (!hand) {
       if (this.handVisible) {
@@ -573,6 +587,11 @@ export class Overlay {
       if (TUNING.AUTO_FIT) this.fitter.update(video, null, [], nowMs);
       this.hideAll();
       return;
+    }
+    if (!this.handVisible) {
+      // The hand has (re)appeared: the jewellery fades in with a highlight sweep.
+      this.handAppearedAt = nowMs;
+      this.sweepStart = nowMs;
     }
     this.handVisible = true;
     this.lastHandMs = nowMs;
@@ -624,14 +643,15 @@ export class Overlay {
     // different angle as it moves across the frame; turning the studio reflections by
     // that same angle (focal length of a phone's main camera) makes highlights travel
     // across the beads as the hand moves, too. Landmarks are smoothed, so this is smooth.
-    if (TUNING.REFLECTION_PARALLAX) {
+    // Plus the appearance sweep: the studio turns by SWEEP_ANGLE and eases back, so a
+    // highlight glides across the gold as it appears.
+    {
       const f = 0.75 * Math.max(this.map.dw, this.map.dh);
       const hc = P[MIDDLE_MCP];
-      this.scene.environmentRotation.set(
-        Math.atan(hc.y / f) * TUNING.REFLECTION_PARALLAX,
-        -Math.atan(hc.x / f) * TUNING.REFLECTION_PARALLAX,
-        0,
-      );
+      const k = TUNING.REFLECTION_PARALLAX;
+      const st = (nowMs - (this.sweepStart ?? -Infinity)) / TUNING.SWEEP_MS;
+      const sweep = st < 1 ? TUNING.SWEEP_ANGLE * Math.pow(1 - st, 3) : 0;
+      this.scene.environmentRotation.set(Math.atan(hc.y / f) * k, -Math.atan(hc.x / f) * k + sweep, 0);
     }
     const q = new THREE.Quaternion();
     const axis = v();
@@ -677,7 +697,16 @@ export class Overlay {
 
       const { offsets } = stackOffsets(pieces.map((p) => p.width * ringScale), TUNING.STACK_GAP * fingerR);
       pieces.forEach((piece, i) => {
-        piece.group.position.copy(centre).addScaledVector(axis, offsets[i]);
+        // Added while the hand is in view (finger or design tapped): slide on from the
+        // fingertip side and settle. On first appearance the ring simply fades in.
+        if (wanted && !piece.wantedBefore && nowMs - this.handAppearedAt > 150) {
+          piece.slide = 0;
+          this.sweepStart = nowMs;
+        }
+        piece.wantedBefore = wanted;
+        piece.slide = Math.min(1, (piece.slide ?? 1) + dt / TUNING.SLIDE_MS);
+        const lift = Math.pow(1 - piece.slide, 3) * TUNING.SLIDE_DISTANCE * segLen;
+        piece.group.position.copy(centre).addScaledVector(axis, offsets[i] + lift);
         piece.group.quaternion.copy(q);
         piece.group.scale.setScalar(ringScale);
         if (wanted) piece.setDetail(piece.beadRadius * ringScale); // bead radius on screen, px
@@ -708,8 +737,15 @@ export class Overlay {
     const { offsets, total } = stackOffsets(widths, TUNING.BANGLE_GAP * br);
     const first = v().copy(P[WRIST]).addScaledVector(dir, -handLen * TUNING.BRACELET_POSITION);
     this.bangles.forEach((piece, i) => {
+      if (showBangle && !piece.wantedBefore && nowMs - this.handAppearedAt > 150) {
+        piece.slide = 0;
+        this.sweepStart = nowMs;
+      }
+      piece.wantedBefore = showBangle;
+      piece.slide = Math.min(1, (piece.slide ?? 1) + dt / TUNING.SLIDE_MS);
+      const lift = Math.pow(1 - piece.slide, 3) * TUNING.BANGLE_SLIDE * handLen; // from the hand side
       const along = offsets[i] - offsets[0]; // 0 for the first, growing up the arm
-      piece.group.position.copy(first).addScaledVector(dir, -along);
+      piece.group.position.copy(first).addScaledVector(dir, lift - along);
       piece.group.quaternion.copy(q);
       piece.group.scale.set(br, br, br * TUNING.BRACELET_OVAL);
       if (showBangle) piece.setDetail(piece.beadRadius * br);

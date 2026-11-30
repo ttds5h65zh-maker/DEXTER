@@ -360,6 +360,9 @@ export function createPiece(kind, style, metal = 'yellow') {
   };
   let lod = -1;
   let maxLod = 3;
+  // Metal changes blend smoothly from the old colour to the new one (see tick).
+  const METAL_BLEND_MS = 450;
+  const blend = { from: new THREE.Color(), to: new THREE.Color(), t: 1 };
 
   return {
     group,
@@ -367,8 +370,24 @@ export function createPiece(kind, style, metal = 'yellow') {
     kind,
     style,
     beadRadius, // in units of the inside radius
-    setMetal(key) {
-      base.metal.set(METALS[key].color);
+    /** Changes metal; blends over ~0.45 s when the piece is ticking (animate = true). */
+    setMetal(key, animate = true) {
+      blend.to.set(METALS[key].color);
+      if (!animate) {
+        blend.t = 1;
+        base.metal.copy(blend.to);
+        paint();
+        return;
+      }
+      blend.from.copy(base.metal);
+      blend.t = 0;
+    },
+    /** Advances animations (metal blend). Call once per frame with the elapsed ms. */
+    tick(dtMs) {
+      if (blend.t >= 1) return;
+      blend.t = Math.min(1, blend.t + dtMs / METAL_BLEND_MS);
+      const e = blend.t * blend.t * (3 - 2 * blend.t); // smoothstep
+      base.metal.copy(blend.from).lerp(blend.to, e);
       paint();
     },
     setTint(rgb) {

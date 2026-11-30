@@ -27,6 +27,7 @@
   --serif: 'Cormorant Garamond', 'Times New Roman', serif;
   --sans: 'Jost', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --fade: 420ms cubic-bezier(.2, .7, .2, 1);
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
 }
@@ -46,11 +47,14 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .screen {
   position: fixed; inset: 0;
   opacity: 0; visibility: hidden;
-  transition: opacity var(--fade), visibility 0s linear 420ms;
+  /* Screens glide: a soft rise as they arrive, settling back as they leave. */
+  transform: translateY(10px) scale(.995);
+  transition: opacity var(--fade), transform 650ms var(--ease-out), visibility 0s linear 420ms;
 }
 .screen.is-active {
   opacity: 1; visibility: visible;
-  transition: opacity var(--fade), visibility 0s;
+  transform: none;
+  transition: opacity var(--fade), transform 650ms var(--ease-out), visibility 0s;
 }
 
 /* ---------- Landing ---------- */
@@ -164,7 +168,8 @@ h1 em { display: block; }
   background: var(--glass); color: var(--green);
   font-family: var(--serif); font-size: 21px; line-height: 1.3; font-style: italic;
   -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
-  animation: fadeIn 500ms ease both;
+  /* Fades in, then breathes very gently while it waits for a hand. */
+  animation: fadeIn 500ms ease both, breathe 4.5s ease-in-out 700ms infinite;
 }
 .loader { top: 42%; color: var(--ivory); }
 .loader p { margin: 14px 0 0; font-size: 13px; letter-spacing: .14em; text-transform: uppercase; }
@@ -277,6 +282,7 @@ h1 em { display: block; }
   animation: fadeIn 300ms ease both;
 }
 .notice-card {
+  animation: sheetUp 560ms var(--ease-out) both;
   width: 100%; max-width: 520px;
   background: var(--ivory); border-radius: 26px 26px 0 0;
   padding: 30px 26px calc(26px + var(--safe-b));
@@ -341,7 +347,8 @@ h1 em { display: block; }
 .look-list li {
   display: flex; align-items: center; gap: 14px;
   padding: 12px 4px; border-bottom: 1px solid rgba(46, 74, 59, .12);
-  animation: fadeIn 300ms ease both;
+  animation: riseIn 520ms var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 60ms + 80ms);
 }
 .look-list li:last-child { border-bottom: 0; }
 .look-list .look-swatch { flex: none; width: 34px; height: 34px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
@@ -366,7 +373,81 @@ h1 em { display: block; }
   #browse .browse-caption { display: none; }
 }
 
+/* ---------- Motion ---------- */
+@keyframes riseIn { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes sheetUp { from { opacity: 0; transform: translateY(48px); } to { opacity: 1; transform: none; } }
+@keyframes panelUp { from { opacity: 0; transform: translateY(36px); } to { opacity: 1; transform: none; } }
+@keyframes dropIn { from { opacity: 0; transform: translateY(-14px); } to { opacity: 1; transform: none; } }
+@keyframes breathe { 0%, 100% { translate: 0 0; opacity: 1; } 50% { translate: 0 -4px; opacity: .9; } }
+
+/* Landing: everything rises in, one after another. */
+.is-entering .landing-inner > * { animation: riseIn 950ms var(--ease-out) both; }
+.is-entering .landing-inner > :nth-child(2) { animation-delay: 120ms; }
+.is-entering .landing-inner > :nth-child(3) { animation-delay: 240ms; }
+.is-entering .landing-inner > :nth-child(4) { animation-delay: 340ms; }
+.is-entering .landing-inner > :nth-child(5) { animation-delay: 420ms; }
+.is-entering .landing-inner > :nth-child(6) { animation-delay: 540ms; }
+.is-entering .footer { animation: fadeIn 1200ms ease 800ms both; }
+
+/* The gold-bead ornament: beads appear one by one, then a slow glint travels along them. */
+.beads-ornament i:nth-child(1) { --n: 0; } .beads-ornament i:nth-child(2) { --n: 1; }
+.beads-ornament i:nth-child(3) { --n: 2; } .beads-ornament i:nth-child(4) { --n: 3; }
+.beads-ornament i:nth-child(5) { --n: 4; } .beads-ornament i:nth-child(6) { --n: 5; }
+.beads-ornament i:nth-child(7) { --n: 6; }
+.beads-ornament i { animation: glint 5s ease-in-out calc(var(--n) * 110ms + 1.8s) infinite; }
+.is-entering .beads-ornament i {
+  animation:
+    beadIn 650ms var(--ease-out) calc(var(--n) * 70ms + 120ms) both,
+    glint 5s ease-in-out calc(var(--n) * 110ms + 1.8s) infinite;
+}
+@keyframes beadIn { from { scale: 0; opacity: 0; } to { scale: 1; } }
+@keyframes glint { 0%, 76%, 100% { filter: brightness(1); } 84% { filter: brightness(1.6) saturate(1.1); } }
+
+/* A slow gold sheen crosses the Start button now and then. */
+#start-btn { position: relative; overflow: hidden; }
+#start-btn::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(105deg, transparent 35%, rgba(255, 236, 190, .26) 50%, transparent 65%);
+  transform: translateX(-120%);
+  animation: sheen 6.5s ease-in-out 2.6s infinite;
+}
+@keyframes sheen { 0% { transform: translateX(-120%); } 24%, 100% { transform: translateX(120%); } }
+
+/* Try-on and Browse: the top bar drops in, the controls rise into place. */
+.is-entering .topbar { animation: dropIn 700ms var(--ease-out) both; }
+.is-entering .controls { animation: panelUp 760ms var(--ease-out) 120ms both; }
+.is-entering .browse-caption { animation: riseIn 900ms var(--ease-out) 220ms both; }
+
+/* Choosing: a gentle "pick" on the selected option. */
+.segmented button[aria-pressed="true"],
+.chips button[aria-pressed="true"] { animation: pick 380ms var(--ease-out); }
+.swatches button[aria-pressed="true"] i { animation: swatchPick 520ms var(--ease-out); }
+.designs.is-stacked button[aria-pressed="true"]::after { animation: badgeIn 360ms var(--ease-out) both; }
+@keyframes pick { 0% { transform: scale(.94); } 60% { transform: scale(1.03); } 100% { transform: none; } }
+@keyframes swatchPick { 0% { transform: scale(.6) rotate(-40deg); } 100% { transform: none; } }
+@keyframes badgeIn { from { transform: scale(0); } to { transform: none; } }
+
+/* Saving a look: a small burst of gold beads from the heart, and the counter bumps. */
+.heart-btn { position: relative; overflow: visible; }
+.burst { position: absolute; inset: 0; pointer-events: none; }
+.burst i {
+  position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #F6E7BC, var(--gold) 60%, #8A6B26);
+  animation: burst 700ms var(--ease-out) forwards;
+}
+@keyframes burst {
+  from { transform: rotate(var(--a)) translateY(0) scale(.4); opacity: 1; }
+  to { transform: rotate(var(--a)) translateY(-36px) scale(1); opacity: 0; }
+}
+.count.bump { animation: bump 460ms var(--ease-out); }
+@keyframes bump { 0% { transform: scale(1); } 40% { transform: scale(1.35); } 100% { transform: scale(1); } }
+
 @media (prefers-reduced-motion: reduce) {
-  .screen, .screen.is-active { transition: none; }
-  .bead-row i { animation-duration: 2.4s; }
+  .screen, .screen.is-active { transform: none; transition: opacity 200ms, visibility 0s; }
+  *, *::before, *::after {
+    animation-duration: 1ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important;
+  }
+  /* The loading beads still pulse (slowly): they tell you something is happening. */
+  .bead-row i { animation-duration: 2.4s !important; animation-iteration-count: infinite !important; }
 }

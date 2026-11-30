@@ -21,6 +21,17 @@ It was built for the Meridian Digital Team's "Perlée en lumière" campaign prop
 - **Tracking drops:** the jewellery holds still for 0.25 s, then fades out over 0.35 s. If the hand returns, it fades back in from wherever it had got to.
 - **Quality tiers:** full (2× resolution, glow), lighter (1.5×) and lightest (1×, simpler beads). It steps down quietly if the frame rate falls below about 22 fps. `?quality=high|medium|low` pins a tier for testing.
 
+## Animations
+
+All of this is quiet and short, and respects the phone's **Reduce Motion** setting (no sliding then, only fades):
+
+- **Ring:** when you add a finger or design while your hand is in view, the ring slides onto the finger from the fingertip side and settles. Bangles slide down over the hand onto the wrist.
+- **Highlight sweep:** whenever jewellery appears, the studio reflections turn slightly and ease back, so a highlight glides across the gold.
+- **Metal:** changing metal blends the colour over about half a second.
+- **Landing:** the title, buttons and note rise in one after another, the gold beads pop in, a slow glint travels along them, and a soft sheen crosses *Start try-on* now and then.
+- **Interface:** screens glide in, the top bar and controls settle into place, selected options get a gentle "pick", saving a look bursts a few gold beads from the heart and bumps the counter, sheets glide up with their rows one by one, and the hint breathes softly.
+- **Browse:** new designs fade and scale in with a short extra turn and a highlight sweep. A metal change blends in place.
+
 ## Tracking engine
 
 - **Frame-synced video:** the camera frame is drawn in the same WebGL canvas as the jewellery, inside a `requestVideoFrameCallback` loop, so the ring can't lag or slide off the finger. On slow devices (detection > 45 ms) it falls back to the live `<video>`.
