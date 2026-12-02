@@ -110,5 +110,5 @@ Software WebGL in a container, quality tier "low": camera about 3 fps, tracking 
 7. **Separate repository:** deferred by the owner. DEXTER is shared with another project, and that is how Pages was taken over.
 
 ## Handoff
-- **Tested code:** the commit that adds this section. Unit, journey, lifecycle, failures, render, the network audit and QR ran on exactly this code. Features and inference ran just before three changes that don't affect the app: `governor` and `allowSync` exposed under `?debug`, and the `overlay.js` header comment reworded.
+- **Tested code:** `render` ran on exactly this code (`c21c5b5` plus this note). Journey, lifecycle, failures and the network audit ran on `8f7d783`, which differs only by the `?debug`-only `allowSync` hook. Features and inference ran just before that commit, which added `governor` under `?debug` and reworded the `overlay.js` header comment. Unit tests and QR don't load `app.js`. None of these differences changes what a guest sees.
 - **Next steps for the owner:** switch Pages to `claude/keen-davinci-i91lhv`; run `node tests/e2e/smoke-deployed.cjs` from a machine that can reach github.io (AC-62); run the phone checklist on an iPhone and an Android phone (AC-70/71/72); optionally supply your own hand photos to replace the fixtures.
