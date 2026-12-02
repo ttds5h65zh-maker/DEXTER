@@ -7,12 +7,15 @@
 // lands exactly on the finger in portrait, landscape, and with either camera.
 //
 // Advanced mode (default; `?classic` in the link switches it off):
-//  • SYNC_VIDEO: the camera frame is drawn in this same canvas, in the same frame as
-//    the jewellery, so the ring can never lag behind or slide off the finger.
-//  • AUTO_FIT:   rings are sized and centred from each finger's real edges (fit.js).
+//  • SYNC_VIDEO: the camera frame is drawn in this same canvas, together with the
+//    jewellery placed from that frame's landmarks, so picture and ring are shown in
+//    step (the smoothing filter and inference time still add some lag on fast moves).
+//  • AUTO_FIT:   rings are sized and centred from each finger's measured edges
+//    (fit.js), within ×0.82–1.2 of the landmark estimate.
 //  • WORLD_TILT: tilt towards/away from the camera and hand size use MediaPipe's
-//    3D hand model, so rings keep the right size and angle as the hand turns.
-//  • LIGHT_MATCH: the gold dims and warms with the room.
+//    3D hand model, so rings keep their size and angle better as the hand turns.
+//  • LIGHT_MATCH: the gold follows the room's overall brightness and colour, read
+//    from the surroundings (not the hand), bounded and smoothed (light.js).
 
 import * as THREE from 'three';
 import { createPiece, attachEnvironment, stackOffsets, setBandQuality } from './jewellery.js';
@@ -186,8 +189,6 @@ export class Overlay {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.tier = 2;
     this.tierLocked = false;
-    this.lastTierChange = performance.now();
-    this.frameDt = 0;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, TIERS[2].pixelRatio));
 
     this.scene = new THREE.Scene();
@@ -219,12 +220,15 @@ export class Overlay {
     this.presenceAlpha = 0;
     this.light = new LightEstimator();
     this.fitAdjust = 1;          // manual Fit control (bounded by TUNING.FIT_ADJUST)
-    this.handedness = null;      // a change suggests a different hand → refit
+    this.handedness = null;      // a lasting change suggests a different hand → refit
+    this.handednessVotes = 0;    // consecutive frames reporting the other hand
+    this.fitResets = 0;          // diagnostics: how often the fit was reset
+    this.onFitReset = null;      // app hook: keeps the Fit slider in step with fitAdjust
     this.prevZ = {};             // last orientation per piece group (no-flip basis)
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       TUNING.SLIDE_DISTANCE = 0;
       TUNING.BANGLE_SLIDE = 0;
-      TUNING.SWEEP_ANGLE = 0.3;
+      TUNING.SWEEP_ANGLE = 0;      // no highlight sweep either
     }
 
     // --- Invisible "depth only" material: writes depth, draws no colour. -----
@@ -279,15 +283,10 @@ export class Overlay {
     if (!t.glow) this.disposeGlow();
   }
 
-  /** Frame-time watchdog: below ~22 fps for a few seconds → one tier down. */
-  watchPerformance(dt, nowMs) {
-    this.frameDt = this.frameDt ? this.frameDt * 0.94 + dt * 0.06 : dt;
+  /** One quality tier down (decided by app.js's QualityGovernor; never below 0, never when pinned). */
+  stepDown() {
     if (this.tierLocked || this.tier === 0) return;
-    if (this.frameDt > 45 && nowMs - this.lastTierChange > 2500) {
-      this.applyTier(this.tier - 1);
-      this.lastTierChange = nowMs;
-      this.frameDt = 0;
-    }
+    this.applyTier(this.tier - 1);
   }
 
   // ---------------------------------------------------------------------------
@@ -557,10 +556,12 @@ export class Overlay {
 
   /** Forget everything learned about the current hand (new guest, other hand, Reset look). */
   resetFit({ manual = true } = {}) {
+    this.fitResets++;
     this.fitter.reset();
     this.light.reset();
     Object.values(this.sizeFilters).forEach((f) => f.reset());
     if (manual) this.fitAdjust = 1;
+    this.onFitReset?.();
   }
 
   // ---------------------------------------------------------------------------
@@ -575,7 +576,6 @@ export class Overlay {
     this.layout(video, mirror);
     const t = nowMs / 1000;
 
-    this.watchPerformance(dt, nowMs);
     for (const p of this.allPieces()) p.tick(dt); // metal blends
 
     // Presence: hold through short drops, fade out after, fade back in (presence.js).
@@ -602,9 +602,19 @@ export class Overlay {
       return;
     }
     this.lastHandMs = nowMs;
-    // A different hand (handedness changed): the previous fit doesn't apply.
-    if (hand.handedness && this.handedness && hand.handedness !== this.handedness) this.resetFit({ manual: true });
-    if (hand.handedness) this.handedness = hand.handedness;
+    // A different hand: MediaPipe reports the other handedness for 8 frames in a row (a
+    // single flicker on an edge-on pose doesn't count). The automatic fit is measured
+    // again; the guest's manual Fit setting is kept (only Reset fit / Reset look clear it).
+    if (hand.handedness) {
+      if (!this.handedness) this.handedness = hand.handedness;
+      else if (hand.handedness !== this.handedness) {
+        if (++this.handednessVotes >= 8) {
+          this.handedness = hand.handedness;
+          this.handednessVotes = 0;
+          this.resetFit({ manual: false });
+        }
+      } else this.handednessVotes = 0;
+    }
 
     // ---- Smoothed landmarks (screen pixels) ------------------------------------
     const raw = hand.landmarks.map((lm) => this.toWorld(lm));
@@ -613,6 +623,7 @@ export class Overlay {
       .apply(raw, t, TUNING.SMOOTH_PER_HAND ? rawScale : 1)
       .map((p) => toV(p));
     this.lastPoints = P; // read-only reference for diagnostics/tests (scene px)
+    this.lastRaw = hand.landmarks; // MediaPipe's normalised landmarks for this frame (tests)
 
     // ---- 3D hand model (metres), turned into our axes and mirrored like the video ----
     let Wl = null;

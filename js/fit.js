@@ -1,5 +1,6 @@
 // Auto-fit: measures each ringed finger's real width and centre in the camera image,
-// and estimates the room's brightness and colour so the gold matches the scene.
+// and reads the room's light from the surroundings (never from the hand) so the gold
+// can match the scene (see readSurroundings and light.js).
 //
 // How it works (about 10 times a second, entirely on the device):
 //  1. Copy a small, downscaled crop of the current video frame around the hand.
@@ -186,17 +187,44 @@ export class FingerFitter {
     }
 
     // ---- 3. Room light reading ---------------------------------------------
-    // The whole crop (hand and background together): its average colour, and how much
-    // of it is clipped (blown out or black), which makes a reading unreliable.
-    // light.js turns this into a conservative, smoothed, gated estimate. No skin
-    // colour is assumed anywhere.
-    let R = 0, G = 0, B = 0, n = 0, clipped = 0;
-    for (let i = 0; i < data.length; i += 16) {
-      const r = data[i], g = data[i + 1], b = data[i + 2];
-      R += r; G += g; B += b; n++;
-      if (Math.max(r, g, b) >= 250 || Math.max(r, g, b) <= 5) clipped++;
-    }
-    this.lightReading = n ? { meanRGB: [R / n, G / n, B / n], clipped: clipped / n } : null;
+    // The whole camera frame at very low resolution, *excluding the hand*, so the
+    // reading never depends on skin tone: the average colour of the surroundings and
+    // how much of them is clipped. light.js turns it into a conservative, smoothed,
+    // confidence-gated estimate. If the hand fills the frame, there is no reading.
+    this.lightReading = this.readSurroundings(video, x0, y0, x1, y1);
     return true;
+  }
+
+  /** Mean colour and clipped share of the frame outside the hand box (video px). */
+  readSurroundings(video, hx0, hy0, hx1, hy1) {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const LW = 64, LH = Math.max(8, Math.round((64 * vh) / vw));
+    if (!this.lightCanvas) {
+      this.lightCanvas = document.createElement('canvas');
+      this.lightCtx = this.lightCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (this.lightCanvas.width !== LW || this.lightCanvas.height !== LH) { this.lightCanvas.width = LW; this.lightCanvas.height = LH; }
+    let data;
+    try {
+      this.lightCtx.drawImage(video, 0, 0, LW, LH);
+      data = this.lightCtx.getImageData(0, 0, LW, LH).data;
+    } catch {
+      return null;
+    }
+    const kx = LW / vw, ky = LH / vh;
+    const bx0 = Math.floor(hx0 * kx) - 1, by0 = Math.floor(hy0 * ky) - 1;
+    const bx1 = Math.ceil(hx1 * kx) + 1, by1 = Math.ceil(hy1 * ky) + 1;
+    let R = 0, G = 0, B = 0, n = 0, clipped = 0;
+    for (let y = 0; y < LH; y++) {
+      for (let x = 0; x < LW; x++) {
+        if (x >= bx0 && x <= bx1 && y >= by0 && y <= by1) continue; // the hand: skipped
+        const i = (y * LW + x) * 4;
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        R += r; G += g; B += b; n++;
+        if (Math.max(r, g, b) >= 250 || Math.max(r, g, b) <= 5) clipped++;
+      }
+    }
+    if (n < LW * LH * 0.2) return null;   // the hand fills the frame: nothing to read
+    return { meanRGB: [R / n, G / n, B / n], clipped: clipped / n };
   }
 }

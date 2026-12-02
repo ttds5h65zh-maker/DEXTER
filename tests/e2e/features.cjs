@@ -114,18 +114,34 @@ const tap = (page, sel) => page.click(sel);
   const k3 = await page.evaluate(() => window.perlee.overlay.fitAdjust);
   c.check('AC-36 Fit is bounded to ±10% and resets', Math.abs(k1 - 1.1) < 1e-9 && Math.abs(k2 - 1.1) < 1e-9 && k3 === 1 && (await page.$eval('#fit-range', (e) => e.value)) === '0', `${k1} ${k2} ${k3}`);
 
+  // AC-36 a different hand (mirrored picture → other handedness) re-measures the automatic
+  // fit but keeps the guest's manual Fit setting, and the slider stays in sync.
+  await page.$eval('#fit-range', (e) => { e.value = '8'; e.dispatchEvent(new Event('input')); });
+  const hand0 = await page.evaluate(() => ({ h: window.perlee.overlay.handedness, r: window.perlee.overlay.fitResets }));
+  await page.evaluate(() => { window.__cam.flip = true; });
+  await page.waitForFunction((h) => window.perlee.overlay.handedness && window.perlee.overlay.handedness !== h, hand0.h, { timeout: 30000 });
+  const hand1 = await page.evaluate(() => ({ h: window.perlee.overlay.handedness, r: window.perlee.overlay.fitResets, k: window.perlee.overlay.fitAdjust }));
+  const slider1 = await page.$eval('#fit-range', (e) => e.value);
+  c.check('AC-36 other hand: automatic fit re-measured, manual Fit (+8%) and slider kept',
+    hand1.r > hand0.r && Math.abs(hand1.k - 1.08) < 1e-9 && slider1 === '8', `${hand0.h}→${hand1.h}, resets ${hand0.r}→${hand1.r}, fit ${hand1.k}, slider ${slider1}`);
+  await page.evaluate(() => { window.__cam.flip = false; });
+  await page.waitForFunction((h) => window.perlee.overlay.handedness === h, hand0.h, { timeout: 30000 });
+
   // AC-34 Reset look: defaults, fit and shortlist cleared, model not reloaded
   const modelLoads = () => net.log.filter((e) => e.outcome === 'attempted' && e.url.includes('hand_landmarker.task')).length;
   const loadsBefore = modelLoads();
   await page.$eval('#fit-range', (e) => { e.value = '-6'; e.dispatchEvent(new Event('input')); });
+  const resetsBeforeLook = await page.evaluate(() => window.perlee.overlay.fitResets);
   await tap(page, '#reset-look');
   await page.waitForTimeout(800);
   d = await diag(page);
   c.check('AC-34 Reset look → defaults, empty shortlist, compact panel',
     d.state.piece === 'ring' && d.state.styles.join() === 'signature' && d.state.fingers.join() === 'ring' && d.state.metal === 'yellow'
     && d.shortlist === 0 && (await page.$eval('#controls-more', (e) => e.hidden)), JSON.stringify(d.state));
-  c.check('AC-34 …fit cleared and the model was not reloaded',
-    (await page.evaluate(() => window.perlee.overlay.fitAdjust)) === 1 && modelLoads() === loadsBefore && d.tracker.ready && d.loopActive);
+  const afterLook = await page.evaluate(() => ({ k: window.perlee.overlay.fitAdjust, r: window.perlee.overlay.fitResets }));
+  c.check('AC-34 …automatic and manual fit cleared, slider at 0, model not reloaded',
+    afterLook.k === 1 && afterLook.r > resetsBeforeLook && (await page.$eval('#fit-range', (e) => e.value)) === '0'
+    && modelLoads() === loadsBefore && d.tracker.ready && d.loopActive, JSON.stringify(afterLook));
 
   // AC-52 nothing persisted
   const storage = await page.evaluate(async () => ({
@@ -148,8 +164,17 @@ const tap = (page, sel) => page.click(sel);
   await waitForHand(pr);
   await expand(pr);
   await pr.click('#tryon [data-group="fingers"] [data-value="middle"]');
-  const slide = await pr.evaluate(() => window.perlee.TUNING.SLIDE_DISTANCE);
-  c.check('AC-82 reduced motion: rings fade in without sliding', slide === 0);
+  const motion = await pr.evaluate(() => ({ slide: window.perlee.TUNING.SLIDE_DISTANCE, bangle: window.perlee.TUNING.BANGLE_SLIDE, sweep: window.perlee.TUNING.SWEEP_ANGLE }));
+  c.check('AC-82 reduced motion: pieces fade in without sliding or a highlight sweep', motion.slide === 0 && motion.bangle === 0 && motion.sweep === 0, JSON.stringify(motion));
+  const pb = await ctxR.newPage();
+  const errsB = problems(pb);
+  await pb.goto(srv.base + '?debug&quality=low');
+  await pb.click('#browse-btn');
+  await pb.waitForFunction(() => window.perlee.browser && window.perlee.browser.scene, null, { timeout: 30000 });
+  await pb.waitForTimeout(3000);
+  const turn = await pb.evaluate(() => ({ spin: window.perlee.browser.spin, env: window.perlee.browser.scene.environmentRotation.y }));
+  c.check('AC-82 reduced motion: Browse does not spin by itself or sweep the highlights', turn.spin === 0 && turn.env === 0, JSON.stringify(turn));
+  errsR.push(...errsB);
   await ctxR.close();
 
   c.check('AC-50 no off-origin requests', net.offOrigin().length === 0);

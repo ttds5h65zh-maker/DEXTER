@@ -50,7 +50,7 @@ A reliable live-presentation experience. A guest scans the QR code on the slide 
   - A product-shot turntable on ivory with the selected design stack and the bangle stack. Drag to spin. Designs and Metal controls, plus the heart and shortlist.
   - It works without the hand model and stays reachable while camera permission is pending or has failed.
 - **Errors:**
-  - Permission denied, no camera, camera busy, interrupted stream, failed switch, model failure, WebGL context loss: each gets a clear message with recovery actions (Try again or Restart, plus Browse). Loading never hangs indefinitely; the model has a timeout.
+  - Permission denied, no camera, camera busy, interrupted stream, failed switch, model failure, WebGL context loss: each gets a clear message with recovery actions (Try again or Restart, plus Browse). Loading never hangs indefinitely: the loader offers Browse after 10 s; a model download that receives no bytes for 30 s is abandoned, and the whole load (model, WASM runtime, graph) gives up after 180 s, each with a clear "didn’t finish loading" message. Any failure releases the camera at once.
   - In-app browsers (detected by user agent, as a hint alongside capability checks) get "Open this page in Safari or Chrome" with **Copy link**. Browse stays available.
 - **Navigation:** the phone's Back button returns to the landing screen (History API). A refresh lands on the landing screen. No server rewrites.
 - **Hidden URL options** (diagnostics only; they never change production behaviour without the parameter): `?debug` shows metrics and fit scan lines; `?classic` switches off the advanced tracking features; `?quality=high|medium|low` pins a quality tier.
@@ -79,7 +79,7 @@ A reliable live-presentation experience. A guest scans the QR code on the slide 
   - Frames get increasing IDs and timestamps. At most one inference runs at a time; busy frames are skipped, never queued.
   - Detection and rendering run in the same callback with no `await` between them. In synced mode the camera image is uploaded in that same callback. This is an *association by callback*, not a guarantee that the browser presents the identical frame, so it is not called "perfect synchronisation".
   - The loop is driven by `requestVideoFrameCallback`, with a `requestAnimationFrame` plus `currentTime` fallback.
-- **Metrics, measured separately:** camera frame rate, tracking update rate, inference duration, completed render rate, and pose age (now minus the frame's presentation time).
+- **Metrics, measured separately:** camera frame rate, tracking update rate, inference duration, completed render rate, and pose age (the end of rendering that frame's pose minus the frame's capture time where the browser reports it, otherwise its presentation time).
 
 ## 7. Jewellery, fit and rendering
 - **Design data:** millimetre dimensions in one table (`SPECS` in `js/jewellery.js`); the ring inside is Ø17.3 mm, the bangle inside Ø58 mm. Geometry is normalised to inside radius = 1 and labelled as such. Each piece reports its full axial envelope (`width`) for stacking.
@@ -99,8 +99,8 @@ A reliable live-presentation experience. A guest scans the QR code on the slide 
   - Stones are an artistic approximation: flat-shaded lathe brilliant, IOR 2.42, slight iridescence, no transmission or dispersion.
 - **Camera image protection:** the synced video plane is not tone-mapped, exposed, tinted or glowed. Verified by comparing pixels against the native video.
 - **Glow:** jewellery only, with depth occluders present, thresholded on linear HDR before tone mapping. Hidden jewellery produces no glow.
-- **Room light matching:** conservative, based on overall scene exposure and grey-world colour, never an assumed skin colour. Temporally smoothed, confidence-gated, falling back to neutral.
-- **Quality tiers:** high (pixel ratio 2, glow, 512 px), medium (1.5, 512), low (1, 256). The app steps down when the frame interval exceeds 45 ms for 2.5 s.
+- **Room light matching:** conservative, based on the overall exposure and grey-world colour of the surroundings (the whole frame minus the hand's bounding box, so skin tone has no influence), never an assumed skin colour. Bounded (intensity ×0.7–1.1, tint ±6%), temporally smoothed, confidence-gated, falling back to neutral when there is too little surrounding area or the reading is clipped.
+- **Quality tiers:** high (pixel ratio 2, glow, 512 px), medium (1.5, 512), low (1, 256). Unless a tier is pinned (`?quality=`), the app steps down one tier when it renders fewer than 80% of the frames its camera delivers for 3 s, after a 4 s warm-up (and a fresh warm-up after each step). Comparing against the camera's own rate means a camera slowed by low light is not taken for a slow phone; below 10 camera fps nothing is judged.
 - **Animations:** subtle, respecting `prefers-reduced-motion` (fades only).
 
 ## 8. Verification layers
@@ -114,5 +114,5 @@ Fixtures and diagnostics stay out of production behaviour. Mocked tracking is ne
 - A1. The newest instructions win over earlier conflicting ones. That covers the compact panel, Reset look, Adjust fit and restoring looks, which supersede "no new buttons or layout changes", and hold-then-fade, which supersedes "hide instantly".
 - A2. Reset look also clears the shortlist, because it is meant for the next guest.
 - A3. The optional product-only thumbnail is not implemented; looks are shown as text with a metal swatch.
-- A4. `'wasm-unsafe-eval'` is assumed supported by the target browsers (iOS 16.4+, Chrome 95+), and MediaPipe 1.2.3 ships only a SIMD build anyway. Older browsers are out of scope.
+- A4. Target browsers: iOS Safari 16.4+ and current Chrome. MediaPipe 1.2.3 ships only a WebAssembly SIMD build (Safari 16.4+, Chrome 91+). The CSP's `'wasm-unsafe-eval'` source is assumed supported by these browsers (per MDN's compatibility data: Chrome 97+, Safari 16+; not re-verified on devices). A browser that ignored it would block WASM compilation, which shows the "Hand tracking could not start" message with Browse. Older browsers are out of scope.
 - A5. Test images are Google MediaPipe test assets with no per-file licence stated. They are flagged in `ASSETS.md`; to be replaced by the presenter's own hand photos or video when provided.

@@ -17,6 +17,45 @@ const OPTIONS = {
   minTrackingConfidence: 0.5,
 };
 
+// Loading limits: a download that receives no bytes for STALL_MS is aborted; the whole
+// load (model + WASM runtime + graph) gives up after CEILING_MS. Slow but progressing
+// downloads (mobile data) are allowed to finish. Tests may shorten these (?debug only).
+const LIMITS = { stallMs: 30000, ceilingMs: 180000 };
+export function setLoadLimits(l) { Object.assign(LIMITS, l); }
+
+const timeoutError = (message) => Object.assign(new Error(message), { name: 'TimeoutError' });
+
+/** Fetches a file, aborting if no bytes arrive for LIMITS.stallMs. */
+async function fetchWithStallTimeout(url) {
+  const ctrl = new AbortController();
+  let timer;
+  const arm = () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort(), LIMITS.stallMs); };
+  arm();
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw Object.assign(new Error(`Hand model unavailable (HTTP ${res.status}).`), { name: 'ModelLoadError' });
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      arm();
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.length;
+    }
+    const out = new Uint8Array(total);
+    let o = 0;
+    for (const c of chunks) { out.set(c, o); o += c.length; }
+    return out;
+  } catch (err) {
+    if (ctrl.signal.aborted) throw timeoutError('The hand model download stalled.');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 let landmarker = null;
 let loading = null;
 let fileset = null;
@@ -30,13 +69,9 @@ export let detectMs = 0;
 export function loadTracker({ preferCpu = false } = {}) {
   if (landmarker) return Promise.resolve(landmarker);
   if (loading) return loading;
-  loading = (async () => {
+  const work = (async () => {
     fileset ||= await FilesetResolver.forVisionTasks(WASM_PATH);
-    if (!modelBuffer) {
-      const res = await fetch(MODEL_PATH);
-      if (!res.ok) throw Object.assign(new Error(`Hand model unavailable (HTTP ${res.status}).`), { name: 'ModelLoadError' });
-      modelBuffer = new Uint8Array(await res.arrayBuffer());
-    }
+    modelBuffer ||= await fetchWithStallTimeout(MODEL_PATH);
     // GPU first (fast on phones); CPU if WebGL isn't usable or the GPU path failed before.
     for (const delegate of preferCpu ? ['CPU'] : ['GPU', 'CPU']) {
       try {
@@ -53,7 +88,13 @@ export function loadTracker({ preferCpu = false } = {}) {
     }
     throw Object.assign(new Error('Hand tracking could not start on this device.'), { name: 'TrackerInitError' });
   })();
+  let ceiling;
+  loading = Promise.race([
+    work,
+    new Promise((_, reject) => { ceiling = setTimeout(() => reject(timeoutError('Hand tracking took too long to load.')), LIMITS.ceilingMs); }),
+  ]).finally(() => clearTimeout(ceiling));
   loading.then(() => { loading = null; }, () => { loading = null; });
+  work.catch(() => {}); // a load abandoned by the ceiling must not surface as unhandled
   return loading;
 }
 

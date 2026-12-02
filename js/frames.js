@@ -78,3 +78,30 @@ export class Metrics {
     };
   }
 }
+
+/**
+ * Quality governor (SPEC.md §7): steps the quality tier down only when the phone can't
+ * keep up with its camera, i.e. it renders clearly fewer frames than the camera delivers
+ * (render < 80% of camera fps) for 3 s, after a 4 s warm-up. Comparing against the
+ * camera's own rate means a camera that slows down in low light is not mistaken for a
+ * slow phone, and the long first frame (model just loaded) is ignored.
+ */
+export class QualityGovernor {
+  constructor({ warmupMs = 4000, windowMs = 3000, ratio = 0.8, minCameraFps = 10 } = {}) {
+    Object.assign(this, { warmupMs, windowMs, ratio, minCameraFps });
+    this.start(0);
+  }
+
+  start(now) { this.t0 = now; this.badSince = null; }
+
+  /** Returns true when the tier should step down (then waits a fresh warm-up). */
+  update(now, cameraFps, renderFps) {
+    if (now - this.t0 < this.warmupMs) return false;
+    const behind = cameraFps >= this.minCameraFps && renderFps < this.ratio * cameraFps;
+    if (!behind) { this.badSince = null; return false; }
+    if (this.badSince === null) this.badSince = now;
+    if (now - this.badSince < this.windowMs) return false;
+    this.start(now);
+    return true;
+  }
+}

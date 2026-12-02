@@ -61,11 +61,16 @@ function launch() {
  */
 async function fakeCamera(context, imagePath, {
   devices = 2, failWith = null, delayMs = 0, facingReport = true,
-  crop = null, size = null, flipX = false, brightness = 1, recolor = null,
+  crop = null, size = null, flipX = false, brightness = 1, recolor = null, skin = 1,
 } = {}) {
   const src = 'data:image/jpeg;base64,' + fs.readFileSync(imagePath).toString('base64');
-  await context.addInitScript(({ src, devices, failWith, delayMs, facingReport, crop, size, flipX, brightness, recolor }) => {
-    window.__cam = { blank: false, motion: null, tracks: [], requests: 0, bg: '#d9d4cc', constraints: [] };
+  await context.addInitScript(({ src, devices, failWith, delayMs, facingReport, crop, size, flipX, brightness, recolor, skin }) => {
+    window.__cam = { blank: false, motion: null, flip: false, tracks: [], requests: 0, bg: '#d9d4cc', constraints: [], maxLive: 0 };
+    // Continuous monitor: the most camera tracks ever live at the same moment.
+    setInterval(() => {
+      const live = window.__cam.tracks.filter((t) => t.readyState === 'live').length;
+      if (live > window.__cam.maxLive) window.__cam.maxLive = live;
+    }, 25);
     navigator.mediaDevices.enumerateDevices = async () =>
       Array.from({ length: devices }, (_, i) => ({ kind: 'videoinput', deviceId: `cam${i}`, label: `Camera ${i}` }));
     // Fixture preparation (test only): crop one hand, fit it into a frame of `size`,
@@ -83,13 +88,16 @@ async function fakeCamera(context, imagePath, {
       if (flipX) { g.translate(W, 0); g.scale(-1, 1); }
       g.drawImage(im, cx, cy, cw, ch, (W - cw * k) / 2, (H - ch * k) / 2, cw * k, ch * k);
       g.restore();
-      if (recolor || brightness !== 1) {
+      if (recolor || brightness !== 1 || skin !== 1) {
         const d = g.getImageData(0, 0, W, H);
         const [rr, rg, rb] = recolor ? [1, 3, 5].map((i) => parseInt(recolor.slice(i, i + 2), 16)) : [0, 0, 0];
         for (let i = 0; i < d.data.length; i += 4) {
           let r = d.data[i], gg = d.data[i + 1], b = d.data[i + 2];
-          if (recolor && Math.min(r, gg, b) > 200 && Math.max(r, gg, b) - Math.min(r, gg, b) < 30) { r = rr; gg = rg; b = rb; }
-          d.data[i] = r * brightness; d.data[i + 1] = gg * brightness; d.data[i + 2] = b * brightness;
+          const background = (Math.min(r, gg, b) > 200 && Math.max(r, gg, b) - Math.min(r, gg, b) < 30)
+            || (Math.abs(r - 0xe1) < 3 && Math.abs(gg - 0xd9) < 3 && Math.abs(b - 0xcd) < 3);
+          if (recolor && background && !(Math.abs(r - 0xe1) < 3 && Math.abs(gg - 0xd9) < 3)) { r = rr; gg = rg; b = rb; }
+          const k = background ? brightness : brightness * skin;   // `skin` darkens only the hand
+          d.data[i] = r * k; d.data[i + 1] = gg * k; d.data[i + 2] = b * k;
         }
         g.putImageData(d, 0, 0);
       }
@@ -110,6 +118,7 @@ async function fakeCamera(context, imagePath, {
         if (c.blank) return;
         const m = c.motion ? c.motion((performance.now() - t0) / 1000) : null;
         ctx.save();
+        if (c.flip) { ctx.translate(cv.width, 0); ctx.scale(-1, 1); }   // runtime: show the other hand
         if (m) {
           ctx.translate(cv.width / 2 + (m.dx || 0), cv.height / 2 + (m.dy || 0));
           ctx.rotate(m.rot || 0); ctx.scale(m.scale || 1, m.scale || 1);
@@ -127,7 +136,7 @@ async function fakeCamera(context, imagePath, {
       }
       return stream;
     };
-  }, { src, devices, failWith, delayMs, facingReport, crop, size, flipX, brightness, recolor });
+  }, { src, devices, failWith, delayMs, facingReport, crop, size, flipX, brightness, recolor, skin });
 }
 
 /** Records every request the context attempts (page + workers), with failures. */

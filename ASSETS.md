@@ -28,7 +28,7 @@ npm tarball integrity:
 
 ### Completeness for the chosen versions
 - three 0.187.0's `three.module.js` imports `./three.core.js`; both are vendored. The addons import only `'three'`, which the import map resolves.
-- tasks-vision 1.2.3 resolves `vision_wasm_internal.js/.wasm` from the configured folder (not module mode). This release ships no non-SIMD build, so WebAssembly SIMD is required (iOS 16.4+, Chrome 91+). The GPU→CPU fallback uses the same files.
+- tasks-vision 1.2.3 resolves `vision_wasm_internal.js/.wasm` from the configured folder (not module mode). This release ships no non-SIMD build, so WebAssembly SIMD is required (Safari/iOS 16.4+, Chrome 91+). See SPEC.md A4 for the CSP's `'wasm-unsafe-eval'` assumption. The GPU→CPU fallback uses the same files.
 - The hand model is fetched once and passed as `modelAssetBuffer`, so no model URL is resolved by MediaPipe.
 - If the HDR fails to load, the code falls back to `RoomEnvironment` (vendored).
 

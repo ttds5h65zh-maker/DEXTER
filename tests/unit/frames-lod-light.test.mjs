@@ -85,3 +85,35 @@ test('light: low-confidence readings are ignored briefly, then it eases back to 
   assert.ok(Math.abs(r.intensity - 1) < 0.01 && r.tint.every((c) => Math.abs(c - 1) < 0.01));
   assert.equal(r.confident, false);
 });
+
+import { QualityGovernor } from '../../js/frames.js';
+
+test('quality: no step-down during warm-up, even after a slow first frame', () => {
+  const g = new QualityGovernor();
+  g.start(0);
+  for (let t = 0; t < 3900; t += 100) assert.equal(g.update(t, 30, 2), false);
+});
+
+test('quality: a camera slowed by low light is not a slow phone', () => {
+  const g = new QualityGovernor();
+  g.start(0);
+  for (let t = 0; t < 20000; t += 100) assert.equal(g.update(t, 15, 15), false); // 15 fps camera, keeping up
+});
+
+test('quality: steps down after 3 s of falling behind the camera, then waits again', () => {
+  const g = new QualityGovernor();
+  g.start(0);
+  const downs = [];
+  for (let t = 0; t <= 20000; t += 100) if (g.update(t, 30, 18)) downs.push(t);
+  assert.equal(downs[0], 7000);              // 4 s warm-up + 3 s behind
+  assert.ok(downs[1] - downs[0] >= 7000);    // fresh warm-up after each step
+});
+
+test('quality: brief dips do not count', () => {
+  const g = new QualityGovernor();
+  g.start(0);
+  for (let t = 4000; t < 20000; t += 100) {
+    const behind = (t % 4000) < 2000;        // 2 s behind, 2 s fine, repeatedly
+    assert.equal(g.update(t, 30, behind ? 18 : 30), false);
+  }
+});

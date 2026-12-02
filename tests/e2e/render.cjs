@@ -1,4 +1,4 @@
-// AC-40 spherical beads on oval bangles, AC-42 camera-image colour fidelity, AC-43 no glow
+// AC-40 spherical beads on oval bangles, AC-42 camera-image colour fidelity (both cameras), AC-43 no glow
 // through occluders. Real inference on a fixture; headless Chromium with software WebGL.
 const { PNG } = (() => { try { return require('pngjs'); } catch { return {}; } })();
 const { serve, launch, fakeCamera, problems, FIX, OUT, checker, ONE_HAND, startTracking, waitForHand } = require('./lib.cjs');
@@ -80,6 +80,32 @@ async function regionDiff(page, a, b, [x, y, w, h]) {
     `background mean ${bg.mean.toFixed(2)} (max ${bg.max}), skin mean ${skin.mean.toFixed(2)} (max ${skin.max})`);
   require('fs').writeFileSync(OUT('render-synced.png'), shotSynced);
   require('fs').writeFileSync(OUT('render-native.png'), shotNative);
+
+  // ---- AC-42 again with the front camera (mirrored layers) ------------------------
+  {
+    const flipTo = async (mirrored) => {
+      await page.click('#flip-btn');
+      await page.waitForFunction((m) => window.perlee.diag().loopActive && document.querySelector('#video').classList.contains('mirrored') === m, mirrored, { timeout: 30000 });
+      await waitForHand(page);
+      await page.waitForTimeout(1500);
+    };
+    await flipTo(true);
+    const sync1 = await page.evaluate(() => window.perlee.overlay.sync);
+    const a = await page.screenshot();
+    await page.evaluate(() => { window.perlee.TUNING.SYNC_VIDEO = false; });
+    await page.waitForFunction(() => !window.perlee.overlay.sync, null, { timeout: 10000 });
+    await page.waitForTimeout(1500);
+    const b = await page.screenshot();
+    await page.evaluate(() => { window.perlee.TUNING.SYNC_VIDEO = true; });
+    // The same physical areas as above, mirrored across the screen.
+    const bgF = await regionDiff(page, a, b, [390 - 16 - 100, 220, 100, 80]);
+    const skinF = await regionDiff(page, a, b, [390 - 130 - 110, 520, 110, 90]);
+    c.check('AC-42 front camera (mirrored): camera image colours match the native video (mean ≤ 3/255)', sync1 && bgF.mean <= 3 && skinF.mean <= 3,
+      `synced ${sync1}; background mean ${bgF.mean.toFixed(2)} (max ${bgF.max}), skin mean ${skinF.mean.toFixed(2)} (max ${skinF.max})`);
+    require('fs').writeFileSync(OUT('render-front-synced.png'), a);
+    await page.waitForFunction(() => window.perlee.overlay.sync, null, { timeout: 10000 });
+    await flipTo(false);
+  }
 
   // ---- AC-43 glow: present on a visible ring, absent when the ring is hidden ------
   const ringBox = await page.evaluate(() => {

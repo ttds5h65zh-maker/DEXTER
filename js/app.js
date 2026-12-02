@@ -8,9 +8,9 @@
 // stored; the shortlist lives in memory only.
 
 import { METALS, STYLES } from './jewellery.js';
-import { loadTracker, detect, delegateUsed, detectMs, trackerReady, resetTracking, recover } from './tracker.js';
+import { loadTracker, detect, delegateUsed, detectMs, trackerReady, resetTracking, recover, setLoadLimits } from './tracker.js';
 import { CameraSession, StaleSessionError } from './camera.js';
-import { FrameGate, Metrics } from './frames.js';
+import { FrameGate, Metrics, QualityGovernor } from './frames.js';
 import { layoutKey } from './mapping.js';
 import {
   DEFAULT_LOOK, toggleDesign, toggleFinger, makeLook, addLook, restoreLook, lookKey, describeLook,
@@ -33,7 +33,8 @@ let browser = null;          // created on first Browse
 let wakeLock = null;
 
 // In-app browsers (WhatsApp, Instagram, LinkedIn, Snapchat, Facebook…) usually block the
-// camera. A hint only: the capability check in startTryOn() decides.
+// camera, so a matching user agent shows the "open in Safari or Chrome" message straight
+// away; browsers without getUserMedia get the same message from the capability check.
 const UA = navigator.userAgent || '';
 const IN_APP = /WhatsApp|Instagram|LinkedInApp|Snapchat|FBAN|FBAV|FB_IAB|Line\/|MicroMessenger|TikTok|musical_ly|BytedanceWebview/i.test(UA);
 const IS_MOBILE = /Android|iPhone|iPad|iPod/i.test(UA) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(UA));
@@ -143,10 +144,13 @@ function showCameraError(err) {
   showNotice({ title, text, primary: { label: 'Try again', action: () => { hideNotice(); startTryOn(); } }, secondary: browseAction });
 }
 
-function showTrackerError() {
+function showTrackerError(err) {
+  const slow = err && err.name === 'TimeoutError';
   showNotice({
-    title: 'Hand tracking could not start',
-    text: 'This browser couldn’t run the try-on. Try again, or use the latest Safari or Chrome. You can still browse the pieces in 3D.',
+    title: slow ? 'Hand tracking didn’t finish loading' : 'Hand tracking could not start',
+    text: slow
+      ? 'The download stopped or is very slow. Check the connection and tap Try again. You can still browse the pieces in 3D.'
+      : 'This browser couldn’t run the try-on. Try again, or use the latest Safari or Chrome. You can still browse the pieces in 3D.',
     primary: { label: 'Try again', action: () => { hideNotice(); startTryOn(); } },
     secondary: browseAction,
   });
@@ -238,14 +242,16 @@ async function startTryOn() {
     await ensureOverlay();
     await loadTracker();
   } catch (err) {
-    hideLoader();
-    if (!cam.isCurrent(session.token)) return;
+    if (state.screen !== 'tryon') return;           // the guest already left; cleanup ran then
     console.error('[Perlée] tracking could not start', err);
-    showTrackerError();
+    stopTryOn();                                    // single cleanup path: camera off behind the message
+    showTrackerError(err);
     return;
   }
   hideLoader();
-  if (!cam.isCurrent(session.token) || state.screen !== 'tryon') return;
+  // The camera may have been flipped while loading (new session token): carry on with
+  // whichever stream is current. If a flip is mid-switch, the flip starts the loop.
+  if (state.screen !== 'tryon' || !cam.stream) return;
   startLoop();
 }
 
@@ -274,6 +280,7 @@ async function ensureOverlay() {
   if (q !== undefined) o.lockTier(q);
   await o.init();
   o.setSelection(state);
+  o.onFitReset = () => { $('#fit-range').value = String(Math.round((o.fitAdjust - 1) * 100)); };
   o.setFitAdjust(1 + Number($('#fit-range').value) / 100);
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); onDisplayLost(); }, { once: true });
   overlay = o;
@@ -284,6 +291,7 @@ async function ensureOverlay() {
 /** WebGL context lost: clean up, swap in a fresh canvas, offer Restart. */
 function onDisplayLost() {
   stopTryOn();
+  try { overlay?.videoTexture?.dispose(); } catch { /* ignore */ }   // cancels its frame-callback chain
   try { overlay?.renderer.dispose(); } catch { /* ignore */ }
   overlay = null;
   const old = $('#overlay');
@@ -303,9 +311,9 @@ async function onTrackerFailure(err) {
   showLoader('Restarting hand tracking…');
   try {
     await recover();
-  } catch {
-    hideLoader();
-    showTrackerError();
+  } catch (err2) {
+    stopTryOn();                                    // single cleanup path
+    showTrackerError(err2);
     return;
   }
   hideLoader();
@@ -317,7 +325,8 @@ async function onTrackerFailure(err) {
 // ---------------------------------------------------------------------------
 const gate = new FrameGate();
 const metrics = new Metrics();
-const diag = { duplicateFrames: 0, loopStarts: 0 };
+const governor = new QualityGovernor();
+const diag = { duplicateFrames: 0, loopStarts: 0, trackingResets: 0, tierSteps: 0 };
 let loopToken = 0, rvfcId = null, rafId = null, lastVideoTime = -1;
 let trackKey = null, resetting = false, framesSeen = 0, syncAllowed = true, lastPresented = -1, lastHandSeen = 0;
 
@@ -327,6 +336,7 @@ function startLoop() {
   diag.loopStarts++;
   framesSeen = 0;
   lastPresented = -1;
+  governor.start(performance.now());
   if (HAS_RVFC && !CLASSIC) {
     const onFrame = (now, meta) => {
       if (token !== loopToken) return;
@@ -374,14 +384,15 @@ function processFrame(now, meta) {
     metrics.mark('camera', now);
   }
 
-  // A new camera, orientation or source size: drop MediaPipe's state from the old picture.
+  // A new camera session (start, resume, flip), orientation or source size: drop
+  // MediaPipe's tracking state from the old picture before using any result.
   const stage = $('#overlay');
-  const key = layoutKey(stage.clientWidth, stage.clientHeight, video.videoWidth, video.videoHeight, cam.mirror);
+  const key = `${layoutKey(stage.clientWidth, stage.clientHeight, video.videoWidth, video.videoHeight, cam.mirror)}#${cam.token}`;
   if (key !== trackKey) {
-    const first = trackKey === null;
     trackKey = key;
-    if (!first && trackerReady()) {
+    if (gate.nextId > 1 && trackerReady()) {      // nothing to forget before the first inference ever
       resetting = true;
+      diag.trackingResets++;
       overlay.clear();
       resetTracking().catch(() => {}).finally(() => { resetting = false; });
     }
@@ -414,8 +425,14 @@ function processFrame(now, meta) {
   overlay.render();
   const t2 = performance.now();
   metrics.mark('render', t2);
+  // Pose age: from camera capture where the browser reports it, else from presentation.
   const shownAt = meta ? (meta.captureTime ?? meta.presentationTime ?? meta.expectedDisplayTime) : now;
   if (shownAt) metrics.sample('poseAge', t2, Math.max(0, t2 - shownAt));
+  // Quality: step down only if the phone keeps falling behind its own camera.
+  if (!overlay.tierLocked && overlay.tier > 0) {
+    const m = metrics.snapshot(t2);
+    if (governor.update(t2, m.cameraFps, m.renderFps)) { overlay.stepDown(); diag.tierSteps++; }
+  }
   updateHint(hand, now);
   if (DEBUG) debugFrame(t2);
 }
@@ -430,7 +447,14 @@ function updateHint(hand, now) {
 
 // Wake Lock is best effort: refusal or release never matters.
 async function requestWakeLock() {
-  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { wakeLock = null; }
+  try {
+    const lock = await navigator.wakeLock?.request('screen');
+    if (!lock) return;
+    // The try-on may have ended while the request was pending: don't keep that lock.
+    if (state.screen !== 'tryon' || !cam.stream) { lock.release().catch(() => {}); return; }
+    releaseWakeLock();
+    wakeLock = lock;
+  } catch { /* best effort */ }
 }
 function releaseWakeLock() {
   try { wakeLock?.release()?.catch?.(() => {}); } catch { /* ignore */ }
@@ -530,6 +554,7 @@ async function openBrowse() {
         if (state.screen === 'browse') { toast('Restarting the 3D view'); openBrowse(); }
       }, { once: true });
     }
+    if (DEBUG) window.perlee.browser = browser;
     browser.setLook(state);
     if (state.screen === 'browse') browser.start();
   } catch (err) {
@@ -783,7 +808,8 @@ $('#flip-btn').addEventListener('click', async () => {
   if (state.screen !== 'tryon') return;
   state.facing = cam.facing;
   video.classList.toggle('mirrored', cam.mirror);
-  if (trackerReady() && overlay) startLoop();         // the new layout key resets MediaPipe's state
+  // If loading is still in progress, startTryOn() starts the loop when it finishes.
+  if (trackerReady() && overlay && $('#loader').hidden) startLoop(); // new session key → MediaPipe reset
 });
 
 // ---------------------------------------------------------------------------
@@ -797,7 +823,11 @@ syncControls();
 history.replaceState(null, '');
 if (IN_APP) $('#inapp-banner').hidden = false;
 if (DEBUG) {
+  // Tests only: shorter loading limits (?debug&stall=5&ceiling=20, seconds).
+  const stall = Number(PARAMS.get('stall')), ceiling = Number(PARAMS.get('ceiling'));
+  if (stall || ceiling) setLoadLimits({ ...(stall && { stallMs: stall * 1000 }), ...(ceiling && { ceilingMs: ceiling * 1000 }) });
   window.perlee = {
+    governor,
     diag: () => ({
       liveTracks: cam.liveTracks().length,
       pending: cam.pending,
@@ -805,6 +835,8 @@ if (DEBUG) {
       loopActive: loopActive(),
       loopStarts: diag.loopStarts,
       duplicateFrames: diag.duplicateFrames,
+      trackingResets: diag.trackingResets,
+      tierSteps: diag.tierSteps,
       lastFrameId: gate.nextId - 1,
       skippedFrames: gate.skipped,
       metrics: metrics.snapshot(performance.now()),

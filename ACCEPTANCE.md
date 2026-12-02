@@ -1,6 +1,6 @@
 # Acceptance checks
 
-Each check is observable and names its evidence. Results live in `STATUS.md` as **Passed**, **Failed** or **Not run**. "Unit" means `node --test tests/unit`. "E2E" means the Playwright scripts in `tests/e2e`, which run **real MediaPipe inference** on fixture images in headless Chromium (software WebGL). E2E is emulation, never physical-device evidence. "Phone" means the physical checklist below.
+Each check is observable and names its evidence. Results live in `STATUS.md` as **Passed**, **Failed** or **Not run**. "Unit" means `node --test tests/unit/*.test.mjs` (file names in backticks). "E2E" means the Playwright scripts in `tests/e2e`, which run **real MediaPipe inference** on fixture images in headless Chromium (software WebGL). E2E is emulation, never physical-device evidence. "Phone" means the physical checklist below.
 
 ## Core journey
 | ID | Check | Evidence |
@@ -11,26 +11,27 @@ Each check is observable and names its evidence. Results live in `STATUS.md` as 
 | AC-04 | With a hand in view, the Signature ring renders on the ring finger, between knuckle and first joint | E2E `inference` |
 | AC-05 | Flip switches to the front camera; video and overlay mirrored exactly once; the ring stays on the same finger | Unit `mapping` + E2E `inference` |
 | AC-06 | Exit stops every camera track and the processing loop | E2E `lifecycle` |
-| AC-07 | Hidden page: zero live tracks while hidden; returning shows Resume camera; resuming runs exactly one loop | E2E `lifecycle` |
-| AC-08 | 10 cycles of start/stop, flip and background/resume: at most 1 live stream and 1 loop at any time | E2E `lifecycle` |
+| AC-07 | Hidden page: zero live tracks while hidden; returning shows Resume camera (plus Browse) and does not restart the camera by itself; resuming starts exactly one loop | E2E `lifecycle` |
+| AC-08 | 10 cycles of start/stop, flip and background/resume: at most 1 live stream at any moment (sampled every 25 ms) and exactly one loop start per (re)start; flipping while the model is still loading still ends in a working try-on | E2E `lifecycle` |
 | AC-09 | Exiting while permission is pending: tracks from the late answer are stopped immediately | Unit `camera` + E2E `lifecycle` |
 | AC-10 | Permission denied / no camera / camera busy each give a clear message plus Try again and Browse | E2E `failures` |
 | AC-11 | In-app browser user agent shows "Open this page in Safari or Chrome" with Copy link; Browse still opens | E2E `failures` |
 | AC-12 | Browse works when the hand model cannot load | E2E `failures` |
-| AC-13 | Model failure shows a clear message with recovery; the loader never spins forever (timeout) | E2E `failures` |
+| AC-13 | Model failure shows a clear message with recovery and releases the camera at once; a slow download offers Browse after 10 s; a stalled download gives up with its own message (stall limit 30 s, overall ceiling 180 s; shortened in tests via `?debug&stall=`) | E2E `failures` |
 | AC-14 | WebGL context loss → clear message → Restart works | E2E `failures` |
 | AC-15 | A camera track ending unexpectedly → cleanup + Resume camera | E2E `lifecycle` |
-| AC-16 | Browse stays reachable while camera permission is pending | E2E `failures` |
+| AC-16 | Browse stays reachable while camera permission is pending | E2E `lifecycle` |
 
 ## Coordinates and timing
 | ID | Check | Evidence |
 |---|---|---|
-| AC-20 | Cover mapping correct for wider and taller sources (horizontal and vertical offsets) and invertible | Unit `mapping` |
+| AC-20 | Cover mapping correct for wider and taller sources (horizontal and vertical offsets) and invertible; with real inference, every landmark lands within 3 px of where the browser draws that point of the `<video>` (computed independently from its CSS) | Unit `mapping` + E2E `inference` |
 | AC-21 | Mirroring applied once; left and right hands land on the right fingers in both camera modes | Unit `mapping` + E2E `inference` |
-| AC-22 | Frame IDs strictly increase; at most one inference in flight; busy frames skipped, never queued | Unit `frames` + E2E `metrics` |
-| AC-23 | Camera fps, tracking rate, inference ms, render rate and pose age reported separately (`?debug`) | E2E `metrics` |
-| AC-24 | After a camera switch or source-size change, no result from the old session is applied | Unit `camera` + E2E `lifecycle` |
-| AC-25 | Degenerate orientation (finger pointing at the camera) gives no sudden 180° flip | Unit `presence/basis` |
+| AC-22 | Frame IDs strictly increase; at most one inference in flight; busy frames skipped, never queued | Unit `frames-lod-light` + E2E `lifecycle` |
+| AC-23 | Camera fps, tracking rate, inference ms, render rate and pose age reported separately (`?debug`) | Unit `frames-lod-light` + E2E `lifecycle` |
+| AC-24 | After a camera switch or source-size change, no result from the old session is applied, and every new camera session resets MediaPipe's tracking state | Unit `camera` + E2E `lifecycle` |
+| AC-25 | Degenerate orientation (finger pointing at the camera) gives no sudden 180° flip | Unit `mapping` |
+| AC-26 | Quality steps down only after a 4 s warm-up, when rendering stays below 80% of the camera's own frame rate for 3 s; one tier at a time, never below the lowest | Unit `frames-lod-light` + E2E `lifecycle` |
 
 ## Customisation
 | ID | Check | Evidence |
@@ -39,21 +40,21 @@ Each check is observable and names its evidence. Results live in `STATUS.md` as 
 | AC-31 | The same ordered stack on every selected finger; the bracelet uses the same designs | Unit `looks` + E2E `features` |
 | AC-32 | Mix = yellow, rose, white in stack order, restarting per finger and for the bracelet | Unit `looks` |
 | AC-33 | Saved looks store configuration only; no duplicates; tapping a look restores every setting | E2E `features` |
-| AC-34 | Reset look restores the defaults and clears fitting and shortlist, without reloading the model | E2E `features` |
+| AC-34 | Reset look restores the defaults and clears the automatic fit, the manual Fit (slider back to 0) and the shortlist, without reloading the model | E2E `features` |
 | AC-35 | Compact panel at start; Customise expands to full controls and collapses again | E2E `features` |
-| AC-36 | Adjust fit is bounded (±10%) and resets | E2E `features` |
+| AC-36 | Adjust fit is bounded (±10%) and resets; a different hand re-measures the automatic fit but keeps the guest's Fit setting and the slider in sync | E2E `features` |
 | AC-37 | Booking sheet text and the advisor thank-you; no network request | E2E `features` + `network-audit` |
 
 ## Rendering
 | ID | Check | Evidence |
 |---|---|---|
 | AC-40 | Bangle beads stay spherical on the oval path (uniform instance scale) | Unit-style E2E `render` |
-| AC-41 | Bead detail follows on-screen size with hysteresis and never exceeds the tier cap | Unit `lod` |
-| AC-42 | The synced camera image matches the native video's colours (mean abs. difference ≤ 3/255) | E2E `render` |
+| AC-41 | Bead detail follows on-screen size with hysteresis and never exceeds the tier cap | Unit `frames-lod-light` |
+| AC-42 | The synced camera image matches the native video's colours (mean abs. difference ≤ 3/255), rear and front (mirrored) camera | E2E `render` |
 | AC-43 | A piece fully behind an occluder produces no glow | E2E `render` |
 | AC-44 | Missing HDR → built-in studio, no error shown | E2E `failures` |
 | AC-45 | Missing font → fallback font, app works | E2E `failures` |
-| AC-46 | Light matching is bounded, smoothed and confidence-gated, with a neutral fallback and no skin-colour assumption | Unit `light` |
+| AC-46 | Light matching is bounded, smoothed and confidence-gated, with a neutral fallback; it reads the surroundings, not the hand, so a darker hand gives the same estimate | Unit `frames-lod-light` + E2E `inference` |
 
 ## Privacy
 | ID | Check | Evidence |
@@ -76,7 +77,7 @@ Each check is observable and names its evidence. Results live in `STATUS.md` as 
 |---|---|---|
 | AC-80 | Hand found and jewellery placed on: right hand, left (mirrored) hand, portrait, landscape, low light, coloured background, max stack (3 designs × 4 fingers + bracelet) | E2E `inference` |
 | AC-81 | Synthetic motion (translating and rotating the photo): tracking continues, the ring follows | E2E `inference` |
-| AC-82 | Reduced motion: no slide-on, fades only | E2E `features` |
+| AC-82 | Reduced motion: no slide-on or highlight sweep (fades only); Browse does not spin by itself | E2E `features` |
 
 ## Physical phone checklist (AC-70 iPhone Safari, AC-71 Android Chrome)
 Record the device, OS/browser, camera, quality tier shown by `?debug`, selected pieces and test duration.

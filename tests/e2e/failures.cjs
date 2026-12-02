@@ -1,13 +1,13 @@
 // AC-10…AC-14, AC-16, AC-44, AC-45, AC-50 (during errors): graceful failure and recovery.
 const { serve, launch, fakeCamera, netRecorder, problems, FIX, OUT, checker, ONE_HAND, startTracking, waitForHand, diag } = require('./lib.cjs');
 
-async function scenario(browser, base, { cam = {}, ua, viewport = { width: 390, height: 844 } } = {}) {
+async function scenario(browser, base, { cam = {}, ua, viewport = { width: 390, height: 844 }, query = '?debug&quality=low' } = {}) {
   const context = await browser.newContext({ viewport, ...(ua ? { userAgent: ua } : {}) });
   await fakeCamera(context, FIX('right_hands.jpg'), { ...ONE_HAND, ...cam });
   const net = netRecorder(context, base);
   const page = await context.newPage();
   const errs = problems(page);
-  await page.goto(base + '?debug&quality=low');
+  await page.goto(base + query);
   return { context, page, net, errs };
 }
 const notice = (page) => page.evaluate(() => ({
@@ -66,6 +66,7 @@ const screen = (page) => page.evaluate(() => document.querySelector('.screen.is-
     c.check('AC-13 model failure → "Hand tracking could not start" with Try again + Browse',
       n.title === 'Hand tracking could not start' && n.primary === 'Try again' && n.secondary === 'Browse without camera', JSON.stringify(n));
     c.check('AC-13 the loader is not left spinning', await s.page.$eval('#loader', (e) => e.hidden));
+    c.check('AC-13 camera released as soon as the error shows (before any tap)', (await s.page.evaluate(() => window.__cam.tracks.filter((t) => t.readyState === 'live').length)) === 0);
     await s.page.click('#notice-secondary');
     await s.page.waitForTimeout(3000);
     const browsing = await s.page.evaluate(() => document.querySelector('.screen.is-active').id === 'browse');
@@ -85,6 +86,21 @@ const screen = (page) => page.evaluate(() => document.querySelector('.screen.is-
     const loader = await s.page.evaluate(() => ({ text: document.querySelector('#loader-text').textContent, browse: !document.querySelector('#loader-browse').hidden, shown: !document.querySelector('#loader').hidden }));
     c.check('AC-13 slow model download: after 10 s the loader says so and offers Browse', loader.shown && loader.browse && /Still preparing/.test(loader.text), JSON.stringify(loader));
     await s.context.close(); await srvS.close();
+  }
+
+  // A download that never progresses gives up with a clear message (stall limit shortened to 4 s via ?debug)
+  {
+    const srvT = await serve({ delay: { 'hand_landmarker.task': 20000 } });
+    const s = await scenario(browser, srvT.base, { query: '?debug&quality=low&stall=4' });
+    await s.page.click('#start-btn');
+    await s.page.waitForFunction(() => !document.querySelector('#notice').hidden, null, { timeout: 15000 });
+    const n = await notice(s.page);
+    const live = await s.page.evaluate(() => window.__cam.tracks.filter((t) => t.readyState === 'live').length);
+    c.check('AC-13 stalled model download → "Hand tracking didn’t finish loading" + Try again + Browse; camera released',
+      n.title === 'Hand tracking didn’t finish loading' && n.primary === 'Try again' && n.secondary === 'Browse without camera' && live === 0, JSON.stringify({ ...n, live }));
+    c.check('AC-13 the loader is not left spinning after a stall', await s.page.$eval('#loader', (e) => e.hidden));
+    allNet.push(...s.net.offOrigin());
+    await s.context.close(); await srvT.close();
   }
 
   // AC-14 WebGL context loss → message → Restart works

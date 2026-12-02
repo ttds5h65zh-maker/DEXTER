@@ -28,6 +28,31 @@ function placement(names) {
 }
 const onFinger = (r, name) => r.nearest === name && r.t > 0.2 && r.t < 0.65 && r.perpRel < 0.6 && r.visible;
 
+// In-page, independent of mapping.js: where the browser itself draws each raw MediaPipe
+// landmark, computed from the <video> element's CSS (object-fit, object-position,
+// mirroring transform, element box), compared with where the overlay put it.
+function cssCover() {
+  const o = window.perlee.overlay;
+  const v = document.querySelector('#video'); const cs = getComputedStyle(v);
+  const vr = v.getBoundingClientRect(); const cr = o.canvas.getBoundingClientRect();
+  const vw = v.videoWidth, vh = v.videoHeight;
+  if (cs.objectFit !== 'cover') return { fit: cs.objectFit, err: Infinity };
+  const s = Math.max(vr.width / vw, vr.height / vh);
+  const dw = vw * s, dh = vh * s;
+  const [px, py] = cs.objectPosition.split(' ').map((p) => parseFloat(p) / 100);
+  const ox = (vr.width - dw) * px, oy = (vr.height - dh) * py;
+  const m = new DOMMatrixReadOnly(cs.transform === 'none' ? undefined : cs.transform);
+  const mirrored = m.a < 0;
+  let err = 0;
+  o.lastRaw.forEach((lm, i) => {
+    let x = ox + lm.x * dw; const y = oy + lm.y * dh;
+    if (mirrored) x = vr.width - x;
+    const P = o.lastPoints[i];
+    err = Math.max(err, Math.hypot(vr.left + x - (cr.left + P.x + o.map.W / 2), vr.top + y - (cr.top + o.map.H / 2 - P.y)));
+  });
+  return { fit: cs.objectFit, mirrored, src: `${vw}x${vh}`, box: `${vr.width}x${vr.height}`, err: +err.toFixed(2) };
+}
+
 async function scenario(browser, base, c, label, { cam = {}, viewport = { width: 390, height: 844 }, flip = false, fingers = ['ring'], styles = null, piece = null, shot }) {
   const context = await browser.newContext({ viewport });
   await fakeCamera(context, FIX('right_hands.jpg'), { ...ONE_HAND, ...cam });
@@ -56,11 +81,14 @@ async function scenario(browser, base, c, label, { cam = {}, viewport = { width:
     await page.waitForTimeout(1500);
     r = await page.evaluate(placement, fingers);
     for (const f of fingers) c.check(`${label}: ${f} stack on the ${f} finger, between knuckle and first joint`, onFinger(r[f], f), JSON.stringify(r[f]));
+    const cover = await page.evaluate(cssCover);
+    c.check(`${label}: AC-20 landmarks land where the browser draws them (CSS cover model, ≤ 3 px)`, cover.err <= 3, JSON.stringify(cover));
     if (shot) await page.screenshot({ path: OUT(shot) });
   }
   const extra = await page.evaluate(() => {
     const o = window.perlee.overlay; const p = o.fingers.ring.pieces[0].group.position;
     return {
+      light: { intensity: o.lightIntensity, tint: o.light.tint, confident: o.light.confident },
       handedness: o.handedness,
       mirror: document.querySelector('#video').classList.contains('mirrored'),
       bangles: o.bangles.map((b) => b.group.visible),
@@ -115,6 +143,16 @@ async function scenario(browser, base, c, label, { cam = {}, viewport = { width:
     fingers: ['index', 'middle', 'ring', 'little'], styles: ['beads', 'lumiere'], piece: 'both', shot: 'inference-max-stack.png',
   });
   c.check('AC-80 max stack: bracelet stack shown too', max.bangles?.length === 3 && max.bangles.every(Boolean), JSON.stringify(max.bangles));
+
+  // AC-46 light matching reads the surroundings, not the hand: the same scene with a
+  // much darker hand (55%) gives the same light estimate.
+  {
+    const lightOf = async (skin) => (await scenario(browser, srv.base, c, `AC-46 skin tone ${skin === 1 ? 'as photographed' : 'darkened to 55%'}`, { cam: { skin } })).light;
+    const a = await lightOf(1), b = await lightOf(0.55);
+    const dI = Math.abs(a.intensity - b.intensity), dT = Math.max(...a.tint.map((t, i) => Math.abs(t - b.tint[i])));
+    c.check('AC-46 light estimate independent of skin tone (|Δ intensity| < 0.03, |Δ tint| < 0.02)', dI < 0.03 && dT < 0.02,
+      `intensity ${a.intensity.toFixed(3)} vs ${b.intensity.toFixed(3)}, tint Δ ${dT.toFixed(3)}, confident ${a.confident}/${b.confident}`);
+  }
 
   // AC-81 synthetic motion: the still photo translates and rotates; the ring must follow.
   {

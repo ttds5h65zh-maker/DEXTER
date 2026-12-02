@@ -156,8 +156,10 @@ export class BrowseViewer {
   }
 
   async start() {
+    this.wanted = true;
     await this.ready;
-    if (this.running) return;
+    // Browse may have been left while the 3D environment was still being built.
+    if (!this.wanted || this.running) return;
     this.running = true;
     let last = performance.now();
     const tick = (now) => {
@@ -166,7 +168,9 @@ export class BrowseViewer {
       const dt = Math.min((now - last) / 1000, 0.05);
       last = now;
       this.layout();
-      this.spin += dt * (0.35 + (this.spinBoost || 0)); // slow, calm rotation (+ a brief flourish)
+      // Slow, calm rotation (+ a brief flourish after a change). Reduced motion: still
+      // (the pieces can still be turned by dragging).
+      if (!this.reduced) this.spin += dt * (0.35 + (this.spinBoost || 0));
       this.spinBoost = (this.spinBoost || 0) * Math.exp(-dt * 2.2);
       this.bangles.pivot.rotation.y = this.spin;
       this.rings.pivot.rotation.y = -this.spin * 1.2 + 0.6;
@@ -181,13 +185,14 @@ export class BrowseViewer {
       }
       // Highlight sweep after any change: the studio turns a little and eases back.
       const st = (now - (this.sweepStart ?? -Infinity)) / 1100;
-      this.scene.environmentRotation.y = st < 1 ? (this.reduced ? 0.3 : 0.9) * Math.pow(1 - st, 3) : 0;
+      this.scene.environmentRotation.y = st < 1 && !this.reduced ? 0.9 * Math.pow(1 - st, 3) : 0;
       this.renderer.render(this.scene, this.camera);
     };
     requestAnimationFrame(tick);
   }
 
   stop() {
+    this.wanted = false;
     this.running = false;
   }
 }
