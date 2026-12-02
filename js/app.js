@@ -828,6 +828,9 @@ if (DEBUG) {
   if (stall || ceiling) setLoadLimits({ ...(stall && { stallMs: stall * 1000 }), ...(ceiling && { ceilingMs: ceiling * 1000 }) });
   window.perlee = {
     governor,
+    // Tests: headless detection is slow (~250 ms), which trips the slow-phone fallback to the
+    // plain <video> after 30 frames. This re-allows the synced picture (until the next start).
+    allowSync: () => { syncAllowed = true; },
     diag: () => ({
       liveTracks: cam.liveTracks().length,
       pending: cam.pending,

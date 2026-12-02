@@ -65,6 +65,8 @@ async function regionDiff(page, a, b, [x, y, w, h]) {
   await page.waitForTimeout(800);
 
   // ---- AC-42 the synced camera image matches the native <video> -----------------
+  await page.evaluate(() => window.perlee.allowSync());   // headless is "slow"; see app.js
+  await page.waitForFunction(() => window.perlee.overlay.sync, null, { timeout: 10000 }).catch(() => {});
   const synced = await page.evaluate(() => window.perlee.overlay.sync);
   const shotSynced = await page.screenshot();
   await page.evaluate(() => { window.perlee.TUNING.SYNC_VIDEO = false; });
@@ -90,6 +92,9 @@ async function regionDiff(page, a, b, [x, y, w, h]) {
       await page.waitForTimeout(1500);
     };
     await flipTo(true);
+    await page.evaluate(() => window.perlee.allowSync());   // headless is "slow"; see app.js
+    await page.waitForFunction(() => window.perlee.overlay.sync, null, { timeout: 10000 }).catch(() => {});
+    await page.waitForTimeout(1000);
     const sync1 = await page.evaluate(() => window.perlee.overlay.sync);
     const a = await page.screenshot();
     await page.evaluate(() => { window.perlee.TUNING.SYNC_VIDEO = false; });
@@ -103,7 +108,6 @@ async function regionDiff(page, a, b, [x, y, w, h]) {
     c.check('AC-42 front camera (mirrored): camera image colours match the native video (mean ≤ 3/255)', sync1 && bgF.mean <= 3 && skinF.mean <= 3,
       `synced ${sync1}; background mean ${bgF.mean.toFixed(2)} (max ${bgF.max}), skin mean ${skinF.mean.toFixed(2)} (max ${skinF.max})`);
     require('fs').writeFileSync(OUT('render-front-synced.png'), a);
-    await page.waitForFunction(() => window.perlee.overlay.sync, null, { timeout: 10000 });
     await flipTo(false);
   }
 
