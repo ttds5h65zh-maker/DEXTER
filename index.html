@@ -6,6 +6,9 @@
   <meta name="theme-color" content="#F6F3EA">
   <meta name="description" content="Perlée en lumière: a concept virtual try-on prototype.">
   <!-- No analytics, no cookies. Every file below is served from this site. -->
+  <!-- Privacy: this page may only talk to its own origin (see SPEC.md §3). The hash allows
+       exactly the inline import map below; wasm-unsafe-eval lets the hand-tracking WASM compile. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-XPif2OlqVpwy79160jOw2E4p8xq9qulU/p57aBkfMlI=' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; media-src 'self' blob:; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <!-- Private demo: ask search engines not to list or archive this page. -->
   <meta name="robots" content="noindex, nofollow, noarchive, nosnippet">
@@ -65,16 +68,23 @@
       </button>
     </div>
 
+    <!-- While the browser asks for camera permission: Browse stays reachable -->
+    <div id="cam-wait" class="center-card" hidden>
+      <p>Waiting for camera access…</p>
+      <button class="btn btn-secondary" data-action="browse" type="button">Browse without camera</button>
+    </div>
+
     <!-- Gold beads pulse while the hand model loads -->
     <div id="loader" class="loader" hidden>
       <div class="bead-row" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-      <p>Preparing the try-on…</p>
+      <p id="loader-text">Preparing the try-on…</p>
+      <button id="loader-browse" class="btn btn-small btn-ghost" data-action="browse" type="button" hidden>Browse without camera</button>
     </div>
 
     <p id="hint" class="hint" hidden>Hold up your hand, fingers relaxed and slightly apart</p>
 
     <div id="resume" class="center-card" hidden>
-      <p>The camera paused while you were away.</p>
+      <p id="resume-text">The camera paused while you were away.</p>
       <button class="btn btn-primary" data-action="resume" type="button">Resume camera</button>
     </div>
 
@@ -87,25 +97,42 @@
           <svg viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"/></svg>
         </button>
       </div>
-      <div class="control-row">
-        <span class="control-label">Piece</span>
-        <div class="segmented" data-group="piece">
-          <button type="button" data-value="ring" aria-pressed="true">Ring</button>
-          <button type="button" data-value="bracelet" aria-pressed="false">Bracelet</button>
-          <button type="button" data-value="both" aria-pressed="false">Both</button>
+      <!-- Compact at first: Metal + Customise. Customise reveals everything else. -->
+      <div class="controls-head">
+        <button id="reset-look" class="link-btn" data-action="reset-look" type="button" hidden>Reset look</button>
+        <button id="customise-btn" class="link-btn customise-btn" data-action="customise" type="button"
+                aria-expanded="false" aria-controls="controls-more">Customise</button>
+      </div>
+      <div id="controls-more" class="controls-more" hidden>
+        <div class="control-row">
+          <span class="control-label">Piece</span>
+          <div class="segmented" data-group="piece">
+            <button type="button" data-value="ring" aria-pressed="true">Ring</button>
+            <button type="button" data-value="bracelet" aria-pressed="false">Bracelet</button>
+            <button type="button" data-value="both" aria-pressed="false">Both</button>
+          </div>
         </div>
-      </div>
-      <div class="control-row">
-        <span class="control-label">Designs</span>
-        <div class="chips designs" data-group="styles"></div>
-      </div>
-      <div class="control-row" id="finger-row">
-        <span class="control-label">Fingers</span>
-        <div class="chips" data-group="fingers">
-          <button type="button" data-value="index" aria-pressed="false">Index</button>
-          <button type="button" data-value="middle" aria-pressed="false">Middle</button>
-          <button type="button" data-value="ring" aria-pressed="true">Ring</button>
-          <button type="button" data-value="little" aria-pressed="false">Little</button>
+        <div class="control-row">
+          <span class="control-label">Designs</span>
+          <div class="chips designs" data-group="styles"></div>
+        </div>
+        <div class="control-row" id="finger-row">
+          <span class="control-label">Fingers</span>
+          <div class="chips" data-group="fingers">
+            <button type="button" data-value="index" aria-pressed="false">Index</button>
+            <button type="button" data-value="middle" aria-pressed="false">Middle</button>
+            <button type="button" data-value="ring" aria-pressed="true">Ring</button>
+            <button type="button" data-value="little" aria-pressed="false">Little</button>
+          </div>
+        </div>
+        <div class="control-row">
+          <span class="control-label">Fit</span>
+          <div class="fit-control">
+            <span class="fit-end" aria-hidden="true">−</span>
+            <input id="fit-range" type="range" min="-10" max="10" step="1" value="0" aria-label="Adjust fit: smaller or larger">
+            <span class="fit-end" aria-hidden="true">+</span>
+            <button class="link-btn" data-action="reset-fit" type="button">Reset fit</button>
+          </div>
         </div>
       </div>
       <div class="control-row">

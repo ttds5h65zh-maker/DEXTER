@@ -33,7 +33,7 @@ export class FingerFitter {
     this.canvas = document.createElement('canvas');
     this.ctx = this.canvas.getContext('2d', { willReadFrequently: true });
     this.fingers = {};           // name -> { ratio, offset, ratios[], offsets[] }
-    this.light = { intensity: 1, tint: [1, 1, 1], ready: false };
+    this.lightReading = null; // { meanRGB, clipped } of the latest crop, for light.js
     this.lastRun = 0;
     this.lastSeen = 0;
     this.debug = [];             // scan lines and edges for ?debug drawing (normalized video coords)
@@ -41,7 +41,7 @@ export class FingerFitter {
 
   reset() {
     this.fingers = {};
-    this.light = { intensity: 1, tint: [1, 1, 1], ready: false };
+    this.lightReading = null; // { meanRGB, clipped } of the latest crop, for light.js
   }
 
   /** Current correction for a finger: width ratio and centre offset (× half-width). */
@@ -101,7 +101,6 @@ export class FingerFitter {
 
     // ---- 2. Measure each finger -------------------------------------------
     this.debug = [];
-    const skinLuma = [];
     for (const job of jobs) {
       const a = px[job.mcp], b = px[job.pip];
       let dx = b.x - a.x, dy = b.y - a.y;
@@ -135,7 +134,6 @@ export class FingerFitter {
         const a2 = ycc[Math.max(0, i - 1)], b2 = ycc[i], c2 = ycc[Math.min(ycc.length - 1, i + 1)];
         return [0, 1, 2].map((ch2) => (a2[ch2] + 2 * b2[ch2] + c2[ch2]) / 4);
       });
-      skinLuma.push(sm[(SAMPLES - 1) / 2][0]);
 
       // Edge strength = how sharply the colour changes at each sample. Gradual shading
       // across the round finger gives small values; a real edge (finger against the
@@ -187,20 +185,18 @@ export class FingerFitter {
       f.offset += (clamp(median(f.offsets), -OFFSET_LIMIT, OFFSET_LIMIT) - f.offset) * ease;
     }
 
-    // ---- 3. Room light ------------------------------------------------------
-    // Brightness from the skin (finger centres); colour cast from the whole crop.
-    let R = 0, G = 0, B = 0;
-    for (let i = 0; i < data.length; i += 16) { R += data[i]; G += data[i + 1]; B += data[i + 2]; }
-    const m = (R + G + B) / 3 || 1;
-    const tint = [R / m, G / m, B / m].map((c) => clamp(1 + (c - 1) * 0.45, 0.88, 1.12));
-    if (skinLuma.length) {
-      const lum = median(skinLuma);
-      const intensity = clamp(Math.pow(lum / 160, 0.85), 0.42, 1.2);
-      const e = this.light.ready ? 0.2 : 1;
-      this.light.intensity += (intensity - this.light.intensity) * e;
-      this.light.tint = this.light.tint.map((c, i) => c + (tint[i] - c) * e);
-      this.light.ready = true;
+    // ---- 3. Room light reading ---------------------------------------------
+    // The whole crop (hand and background together): its average colour, and how much
+    // of it is clipped (blown out or black), which makes a reading unreliable.
+    // light.js turns this into a conservative, smoothed, gated estimate. No skin
+    // colour is assumed anywhere.
+    let R = 0, G = 0, B = 0, n = 0, clipped = 0;
+    for (let i = 0; i < data.length; i += 16) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      R += r; G += g; B += b; n++;
+      if (Math.max(r, g, b) >= 250 || Math.max(r, g, b) <= 5) clipped++;
     }
+    this.lightReading = n ? { meanRGB: [R / n, G / n, B / n], clipped: clipped / n } : null;
     return true;
   }
 }

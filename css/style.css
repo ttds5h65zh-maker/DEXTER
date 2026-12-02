@@ -373,6 +373,44 @@ h1 em { display: block; }
   #browse .browse-caption { display: none; }
 }
 
+/* ---------- Compact panel, Customise, Fit ---------- */
+.controls-head { display: flex; justify-content: space-between; align-items: center; min-height: 32px; }
+.link-btn {
+  min-height: 36px; padding: 0 6px; border: 0; background: none;
+  font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--green);
+  text-decoration: underline; text-decoration-color: rgba(46, 74, 59, .35); text-underline-offset: 4px;
+}
+.customise-btn { margin-left: auto; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.customise-btn::after {
+  content: ''; width: 7px; height: 7px; border: solid var(--green); border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-135deg) translate(-2px, -2px); transition: transform 300ms var(--ease-out);
+}
+.customise-btn[aria-expanded="true"]::after { transform: rotate(45deg) translate(-2px, -2px); }
+.controls-more { display: flex; flex-direction: column; gap: 8px; }
+.controls-more:not([hidden]) { animation: riseIn 420ms var(--ease-out) both; }
+.fit-control { flex: 1; display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.fit-end { font-size: 16px; color: var(--green-soft); width: 10px; text-align: center; }
+.fit-control input[type="range"] {
+  flex: 1; height: 44px; margin: 0; background: transparent; accent-color: var(--gold);
+  -webkit-appearance: none; appearance: none;
+}
+.fit-control input[type="range"]::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: rgba(46, 74, 59, .25); }
+.fit-control input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 26px; height: 26px; margin-top: -11.5px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #F6E7BC, var(--gold) 60%, #8A6B26); border: 2px solid var(--ivory);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .2);
+}
+.fit-control input[type="range"]::-moz-range-track { height: 3px; background: rgba(46, 74, 59, .25); }
+.fit-control input[type="range"]::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: var(--gold); border: 2px solid var(--ivory); }
+.btn-ghost { border-color: rgba(246, 243, 234, .7); color: var(--ivory); background: rgba(0, 0, 0, .15); margin-top: 14px; }
+.look-list .look-restore {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; text-align: left;
+  border: 0; background: none; padding: 0; min-height: 44px; color: inherit;
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  #tryon .controls { overflow-y: auto; }
+}
+
 /* ---------- Motion ---------- */
 @keyframes riseIn { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
 @keyframes sheetUp { from { opacity: 0; transform: translateY(48px); } to { opacity: 1; transform: none; } }

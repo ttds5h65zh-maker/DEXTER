@@ -30,12 +30,9 @@ export const METALS = {
   white:  { label: 'White gold',  short: 'White',  color: '#E9E8E4' },
   mix:    { label: 'Mixed golds', short: 'Mix',    color: null },
 };
-const MIX_ORDER = ['yellow', 'rose', 'white'];
-
-/** The actual metal of the i-th piece ("Mix" alternates yellow, rose, white). */
-export function metalAt(choice, i) {
-  return choice === 'mix' ? MIX_ORDER[i % MIX_ORDER.length] : choice;
-}
+// Mix metals: one implementation, in looks.js (restarts at yellow for every stack).
+export { metalAt } from './looks.js';
+import { chooseDetail } from './lod.js';
 
 export const STYLES = {
   signature: { label: 'Signature' },
@@ -88,7 +85,10 @@ const BEAD_LODS = [1, 2, 3, 4].map((d) => cached(`bead:${d}`, () => new THREE.Ic
  * seat, the domed centre band, the second seat and rim, and a comfort-fit inside.
  * Small concave corners are filleted so light flows smoothly over every edge.
  */
-function bandGeometry(spec) {
+function bandGeometry(spec, oval = 1) {
+  if (oval !== 1) {
+    return cached(`band:${JSON.stringify(spec)}:${BAND_SEGMENTS}:oval${oval}`, () => bandGeometry(spec).clone().scale(1, 1, oval));
+  }
   const key = `band:${JSON.stringify(spec)}:${BAND_SEGMENTS}`;
   return cached(key, () => {
     const { Ri, W, seat, rim } = spec;
@@ -238,8 +238,10 @@ function stoneMaterial() {
 }
 
 // ---------------------------------------------------------------------------
-// Instancing: identical copies placed on exact circles around the Y axis.
-// items: [{ angle, radius, y, size, orient }] (orient = point the copy's +Y outwards)
+// Instancing: identical copies placed on an exact circle or oval around the Y axis.
+// items: [{ x, z, nx, nz, y, size, orient }] — position on the ring's path, the path's
+// outward normal (for stones and bezels), height along the axis, and uniform size.
+// Uniform instance scale only: beads are always spheres.
 // ---------------------------------------------------------------------------
 const UP = new THREE.Vector3(0, 1, 0);
 function instanced(geometry, material, items) {
@@ -250,9 +252,8 @@ function instanced(geometry, material, items) {
   const s = new THREE.Vector3();
   const dir = new THREE.Vector3();
   items.forEach((it, i) => {
-    const ca = Math.cos(it.angle), sa = Math.sin(it.angle);
-    p.set(ca * it.radius, it.y, sa * it.radius);
-    if (it.orient) q.setFromUnitVectors(UP, dir.set(ca, 0, sa));
+    p.set(it.x, it.y, it.z);
+    if (it.orient) q.setFromUnitVectors(UP, dir.set(it.nx, 0, it.nz).normalize());
     else q.identity();
     s.setScalar(it.size);
     mesh.setMatrixAt(i, m.compose(p, q, s));
@@ -261,65 +262,94 @@ function instanced(geometry, material, items) {
   return mesh;
 }
 
-/** `count` beads evenly spaced on a circle: identical size, exact angular steps. */
-function beadRow(count, radius, y, size, phase = 0) {
-  return Array.from({ length: count }, (_, k) => ({
-    angle: ((k + phase) / count) * Math.PI * 2, radius, y, size,
-  }));
+/**
+ * The path a row of beads follows: an ellipse with semi-axes R (across) and R·oval
+ * (front–back); oval = 1 is a circle. Returns its perimeter and a function giving
+ * evenly spaced points (equal arc length) with their outward normals.
+ */
+function ringPath(R, oval) {
+  const a = R, b = R * oval;
+  const N = 2048;
+  const pts = [];
+  let total = 0;
+  let prev = [a, 0];
+  for (let i = 0; i <= N; i++) {
+    const t = (i / N) * Math.PI * 2;
+    const cur = [a * Math.cos(t), b * Math.sin(t)];
+    if (i > 0) total += Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
+    pts.push({ t, s: total });
+    prev = cur;
+  }
+  const at = (frac) => {
+    const target = (((frac % 1) + 1) % 1) * total;
+    let lo = 0, hi = N;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (pts[mid].s < target) lo = mid; else hi = mid; }
+    const k = (target - pts[lo].s) / Math.max(pts[hi].s - pts[lo].s, 1e-12);
+    const t = pts[lo].t + (pts[hi].t - pts[lo].t) * k;
+    const nx = Math.cos(t) / a, nz = Math.sin(t) / b, nl = Math.hypot(nx, nz);
+    return { x: a * Math.cos(t), z: b * Math.sin(t), nx: nx / nl, nz: nz / nl };
+  };
+  return { perimeter: total, at };
 }
 
-/** How many beads of radius r fit around a circle of radius R with a hairline gap. */
-const fitCount = (R, r, gap = 0.035) => Math.floor((2 * Math.PI * R) / (2 * r * (1 + gap)));
+/** `count` identical beads, evenly spaced along the path (equal arc length). */
+function beadRow(path, count, y, size, phase = 0) {
+  return Array.from({ length: count }, (_, k) => ({ ...path.at((k + phase) / count), y, size }));
+}
+
+/** How many beads of radius r fit along a path with a hairline gap. */
+const fitCount = (path, r, gap = 0.035) => Math.floor(path.perimeter / (2 * r * (1 + gap)));
 
 /**
  * Builds the meshes for one design from its millimetre spec (converted to units of
  * the inside radius). Beads sit in the seat, sunk by a quarter of their size, so they
- * read as set into the band rather than glued on.
+ * read as set into the band rather than glued on. `oval` (bangles) squeezes the
+ * front–back axis of the band and of every bead path; the beads themselves stay round.
  */
-function buildDesign(spec, mat) {
+function buildDesign(spec, mat, oval = 1) {
   const u = 1 / spec.Ri;                  // mm → units
   const hw = spec.W / 2;
   const Rs = spec.Ri + spec.seat;
   const channelOuter = hw - 2 * spec.rim; // inner edge of each rim
   const sink = 0.75;
-  const meshes = [new THREE.Mesh(bandGeometry(spec), mat.metal)];
+  const meshes = [new THREE.Mesh(bandGeometry(spec, oval), mat.metal)];
   const beads = [];
   let beadMm = 0;
+  const path = (Rmm) => ringPath(Rmm * u, oval);
 
   if (spec.rows === 'edges') {
     // Two rows filling the channel between the centre band and each rim, aligned bead for bead.
     const inner = spec.band.half;
     const r = ((channelOuter - inner) / 2) * 0.97;
     const y = (inner + channelOuter) / 2;
-    const R = Rs + r * sink;
-    const n = fitCount(R, r);
-    beads.push(...beadRow(n, R * u, y * u, r * u), ...beadRow(n, R * u, -y * u, r * u));
+    const P = path(Rs + r * sink);
+    const n = fitCount(P, r * u);
+    beads.push(...beadRow(P, n, y * u, r * u), ...beadRow(P, n, -y * u, r * u));
     beadMm = r;
   } else if (spec.rows === 'single') {
     const r = Math.min(spec.bead, channelOuter * 0.97);
-    const R = Rs + r * sink;
-    beads.push(...beadRow(fitCount(R, r), R * u, 0, r * u));
+    const P = path(Rs + r * sink);
+    beads.push(...beadRow(P, fitCount(P, r * u), 0, r * u));
     beadMm = r;
   } else if (spec.rows === 'twin') {
     // Offset rows nest between each other, so they can sit a little closer than one bead.
     const r = spec.bead;
     const y = Math.min(channelOuter - r, r * 1.05);
-    const R = Rs + r * sink;
-    const n = fitCount(R, r);
-    beads.push(...beadRow(n, R * u, y * u, r * u), ...beadRow(n, R * u, -y * u, r * u, 0.5));
+    const P = path(Rs + r * sink);
+    const n = fitCount(P, r * u);
+    beads.push(...beadRow(P, n, y * u, r * u), ...beadRow(P, n, -y * u, r * u, 0.5));
     beadMm = r;
   } else if (spec.rows === 'lumiere') {
     // Gold beads alternating with bezel-set stones, evenly spaced.
     const r = spec.bead, sr = spec.stone;
-    const R = Rs + r * sink;
-    const pitch = r + sr * 1.24 + 0.12;   // bead radius + bezel radius + hairline gap
-    const pairs = Math.floor((2 * Math.PI * R) / pitch / 2);
-    const count = pairs * 2;
+    const P = path(Rs + r * sink);
+    const S = path(Rs + sr * 0.9);
+    const pitch = (r + sr * 1.24 + 0.12) * u;   // bead radius + bezel radius + hairline gap
+    const count = Math.floor(P.perimeter / pitch / 2) * 2;
     const stones = [];
     for (let k = 0; k < count; k++) {
-      const angle = (k / count) * Math.PI * 2;
-      if (k % 2 === 0) beads.push({ angle, radius: R * u, y: 0, size: r * u });
-      else stones.push({ angle, radius: (Rs + sr * 0.9) * u, y: 0, size: sr * u, orient: true });
+      if (k % 2 === 0) beads.push({ ...P.at(k / count), y: 0, size: r * u });
+      else stones.push({ ...S.at(k / count), y: 0, size: sr * u, orient: true });
     }
     meshes.push(instanced(bezelGeo, mat.metal, stones));
     meshes.push(instanced(stoneGeo, mat.stone, stones));
@@ -328,6 +358,7 @@ function buildDesign(spec, mat) {
 
   const beadMesh = instanced(BEAD_LODS[1], mat.bead, beads);
   meshes.push(beadMesh);
+  // width = the full axial envelope (rims included), used for stacking.
   return { width: spec.W * u, meshes, beadMesh, beadRadius: beadMm * u };
 }
 
@@ -337,13 +368,13 @@ function buildDesign(spec, mat) {
  * @param {keyof STYLES} style
  * @param {'yellow'|'rose'|'white'} metal
  */
-export function createPiece(kind, style, metal = 'yellow') {
+export function createPiece(kind, style, metal = 'yellow', { oval = 1 } = {}) {
   const mat = {
     metal: goldMaterial(metal, LOOK.bandRoughness),
     bead: goldMaterial(metal, LOOK.beadRoughness),
     stone: stoneMaterial(),
   };
-  const { width, meshes, beadMesh, beadRadius } = buildDesign(SPECS[kind][style], mat);
+  const { width, meshes, beadMesh, beadRadius } = buildDesign(SPECS[kind][style], mat, oval);
   const group = new THREE.Group();
   meshes.forEach((m) => group.add(m));
   const all = Object.values(mat);
@@ -409,7 +440,7 @@ export function createPiece(kind, style, metal = 'yellow') {
      * highlights don't sparkle and flicker from frame to frame.
      */
     setDetail(beadPx) {
-      const want = Math.min(maxLod, beadPx < 2 ? 0 : beadPx < 5 ? 1 : beadPx < 12 ? 2 : 3);
+      const want = chooseDetail(lod, beadPx, maxLod); // hysteresis, capped by the quality tier (lod.js)
       if (want !== lod) {
         lod = want;
         beadMesh.geometry = BEAD_LODS[want];
