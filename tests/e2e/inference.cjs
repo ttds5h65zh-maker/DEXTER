@@ -58,7 +58,16 @@ async function scenario(browser, base, c, label, { cam = {}, viewport = { width:
     for (const f of fingers) c.check(`${label}: ${f} stack on the ${f} finger, between knuckle and first joint`, onFinger(r[f], f), JSON.stringify(r[f]));
     if (shot) await page.screenshot({ path: OUT(shot) });
   }
-  const extra = await page.evaluate(() => ({ handedness: window.perlee.overlay.handedness, mirror: document.querySelector('#video').classList.contains('mirrored'), bangles: window.perlee.overlay.bangles.map((p) => p.group.visible) }));
+  const extra = await page.evaluate(() => {
+    const o = window.perlee.overlay; const p = o.fingers.ring.pieces[0].group.position;
+    return {
+      handedness: o.handedness,
+      mirror: document.querySelector('#video').classList.contains('mirrored'),
+      bangles: o.bangles.map((b) => b.group.visible),
+      ringScreen: { x: p.x + o.map.W / 2, y: o.map.H / 2 - p.y, W: o.map.W },
+    };
+  });
+  extra.shot = found ? await page.screenshot() : null;
   if (net.offOrigin().length) c.check(`${label}: no off-origin requests`, false, JSON.stringify(net.offOrigin()));
   if (errs.length) c.check(`${label}: no page errors`, false, errs.join(' | '));
   await context.close();
@@ -74,7 +83,29 @@ async function scenario(browser, base, c, label, { cam = {}, viewport = { width:
   const left = await scenario(browser, srv.base, c, 'AC-80 left hand (mirrored photo), rear camera', { cam: { flipX: true }, shot: 'inference-left-rear.png' });
   c.check('AC-21 MediaPipe reports different handedness for the two hands', right.handedness && left.handedness && right.handedness !== left.handedness, `${right.handedness} / ${left.handedness}`);
   const front = await scenario(browser, srv.base, c, 'AC-05 right hand, front camera (mirrored)', { flip: true, shot: 'inference-right-front.png' });
-  c.check('AC-05 front camera: the video is mirrored', front.mirror);
+  c.check('AC-05 front camera: the video element is flagged mirrored', front.mirror);
+  // The displayed picture is really mirrored (pixels), and the ring mirrors with it, so it
+  // stays on the same physical finger in what the guest sees (mirroring applied once per layer).
+  const mirrorDiff = await (async () => {
+    const ctx = await browser.newContext(); const pg = await ctx.newPage();
+    const r = await pg.evaluate(async ({ a, b }) => {
+      const load = (src) => new Promise((res) => { const im = new Image(); im.onload = () => res(im); im.src = src; });
+      const [ia, ib] = await Promise.all([load(a), load(b)]);
+      const read = (im, flip) => { const c = document.createElement('canvas'); c.width = 390; c.height = 310; const g = c.getContext('2d');
+        if (flip) { g.translate(390, 0); g.scale(-1, 1); } g.drawImage(im, 0, 250, 390, 310, 0, 0, 390, 310); return g.getImageData(0, 0, 390, 310).data; };
+      const da = read(ia, true), db = read(ib, false), dc = read(ia, false);
+      let mir = 0, same = 0, n = 0;
+      for (let i = 0; i < da.length; i += 4) { mir += Math.abs(da[i] - db[i]); same += Math.abs(dc[i] - db[i]); n++; }
+      return { mirrored: mir / n, same: same / n };
+    }, { a: 'data:image/png;base64,' + right.shot.toString('base64'), b: 'data:image/png;base64,' + front.shot.toString('base64') });
+    await ctx.close(); return r;
+  })();
+  c.check('AC-05 front camera: the displayed picture is the mirror image of the rear one', mirrorDiff.mirrored < 3 && mirrorDiff.same > 20,
+    `mirrored diff ${mirrorDiff.mirrored.toFixed(1)}, unmirrored diff ${mirrorDiff.same.toFixed(1)}`);
+  const dx = Math.abs(front.ringScreen.x - (right.ringScreen.W - right.ringScreen.x));
+  const dy = Math.abs(front.ringScreen.y - right.ringScreen.y);
+  c.check('AC-21 the ring mirrors with the picture (same physical finger on screen)', dx < 6 && dy < 6,
+    `rear x ${right.ringScreen.x.toFixed(1)} → expected ${(right.ringScreen.W - right.ringScreen.x).toFixed(1)}, front x ${front.ringScreen.x.toFixed(1)}; dy ${dy.toFixed(1)}`);
   await scenario(browser, srv.base, c, 'AC-21 left hand, front camera (mirrored)', { cam: { flipX: true }, flip: true });
   await scenario(browser, srv.base, c, 'AC-80 landscape stage', { viewport: { width: 844, height: 390 }, cam: { crop: [360, 0, 360, 382], size: [1280, 720] }, shot: 'inference-landscape.png' });
   await scenario(browser, srv.base, c, 'AC-80 low light (45% brightness)', { cam: { brightness: 0.45 }, shot: 'inference-low-light.png' });

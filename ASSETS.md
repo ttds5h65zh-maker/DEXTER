@@ -11,7 +11,7 @@ Every third-party file the site loads is served from this repository; nothing co
 | `vendor/three/addons/RoomEnvironment.js` | three 0.187.0 | `examples/jsm/environments/` | MIT | 4,960 | `55f466192cc84298755a424c5e040345006b2ee1455589b3b54126c2ea4123f4` |
 | `vendor/three/addons/HDRLoader.js` | three 0.187.0 | `examples/jsm/loaders/` | MIT | 12,079 | `0986b578f9acd14cec74e5ee85e07f45e681b40bcd229a601a0391201f9b5ff1` |
 | `vendor/three/LICENSE` | three 0.187.0 | package root | — | 1,081 | `8b378ebe60e2fe500158cb0ac71cb5e8b7d92953c2abcc63a0eb90499653b5bc` |
-| `vendor/mediapipe/vision_bundle.mjs` | @mediapipe/tasks-vision 1.2.3, **patched** (see below) | npm `tasks-vision-1.2.3.tgz` | Apache-2.0 | 156,302 | `18b0091c365e417b3f3f1c26c7c3b9e073c216c7aec7107342271cb714017dda` |
+| `vendor/mediapipe/vision_bundle.mjs` | @mediapipe/tasks-vision 1.2.3, **patched** (see below) | npm `tasks-vision-1.2.3.tgz` | Apache-2.0 | 156,396 | `b9b551502cc00d0da98d75b1864d40bc2d44379d1883716795a614deb8956b82` |
 | `vendor/mediapipe/wasm/vision_wasm_internal.js` | 1.2.3 | same package → `wasm/` (byte-identical) | Apache-2.0 | 336,624 | `2aa5fd3fdd3d8208cd7587df0bb19fb6925c4ea16a76dd025aedc1f64d6a6309` |
 | `vendor/mediapipe/wasm/vision_wasm_internal.wasm` | 1.2.3 | same package → `wasm/` (byte-identical) | Apache-2.0 | 14,665,716 | `225bc06c0f51a9cf31fea0e9e0b0243e9e01fb5ef332cc1a7fa6656dbdfdaabf` |
 | `models/hand_landmarker.task` | Hand Landmarker float16 v1 | `storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task` | Apache-2.0 (MediaPipe model card) | 7,819,105 | `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1` |
@@ -37,6 +37,7 @@ npm tarball integrity:
 - **What the original does:** it creates a usage logger for every task. The logger queues usage statistics (task type, running mode, inference timings) and POSTs them to `https://odml.pa.googleapis.com/v1/log` every 60 s and on close. This was observed in `tests/e2e/network-audit.cjs` before the patch (1 attempted POST after about 60 s).
 - **The patch:**
   - It changes only the logger constructor: it sets `this.error` and starts no timer. The existing code then queues nothing and sends nothing.
+  - The trailing `//# sourceMappingURL` comment is also removed (2026-11-24), because the `.map` file isn't vendored. Undoing these two changes gives a file byte-identical to the npm original (verified).
   - A notice at the top of the file records the change, as Apache-2.0 §4(b) requires.
   - The page's CSP (`connect-src 'self'`) blocks the endpoint as a second barrier.
 
